@@ -2,9 +2,41 @@
 
 BOLIDE runs local GGUF and SafeTensors models. It can reuse completed prompt batches across related GGUF requests, size the native KV cache for short requests and archive model files in independently recoverable blocks. A specialized Windows extension shares selected matrix operations between an AVX2 CPU and a CUDA GPU.
 
-Across four CPU models, shared-document sessions ran **1.67x faster** and follow-up answers ran **2.54x faster**. Decode throughput alone was essentially unchanged (0.997x). All 24 paired answers matched token IDs and float32 logit hashes.
+**Ask follow-up questions with less waiting.** Across four CPU models, BOLIDE completed three-question document sessions **1.67× faster**. Follow-up answers were **2.54× faster**, with **74% less time to the first token**. All 24 paired answers matched the baseline exactly.
 
-**[Cross-model results](BENCHMARKS.md)** | [Native acceleration case study](NATIVE.md) | [Publishing checklist](PUBLISHING.md)
+[Install and chat](#install-and-chat-on-windows) · [Benchmark methods and raw data](BENCHMARKS.md) · [Native acceleration](NATIVE.md)
+
+## What changed in practice
+
+| CPU model | Without reuse | With BOLIDE reuse | Follow-up speedup |
+|---|---:|---:|---:|
+| SmolLM2 135M | 21.23 tokens/s | 51.22 tokens/s | 2.41× |
+| Qwen2.5 0.5B | 10.45 tokens/s | 28.10 tokens/s | 2.69× |
+| Llama 3.2 3B | 2.10 tokens/s | 5.22 tokens/s | 2.49× |
+| Qwen2.5 7B | 0.87 tokens/s | 2.27 tokens/s | 2.60× |
+
+These are **effective follow-up rates**, including the wait while the model processes the prompt. BOLIDE reused 128 tokens of the same document for each follow-up. Each rate divides 32 output tokens by the summed time for four eight-token replies, excluding startup, tokenization and display. Ratios use unrounded times. The headline figures use geometric means on one Windows Xeon E-2286M PC.
+
+This helps when you ask several questions about the same text. Unrelated prompts have no shared prefix to reuse. Once generation began, CPU decode speed was essentially unchanged on average (0.997× baseline).
+
+### Running a model larger than VRAM
+
+A **19.10 GB Llama 3.3 70B Instruct IQ2_XXS** model ran on a machine with a **4 GiB Quadro T1000 and 32 GiB of system RAM**. The CPU and GPU shared the work. Both runners used host memory. The full model never had to fit in VRAM.
+
+| Native 70B test | Unmodified runner | BOLIDE with speculative decoding |
+|---|---:|---:|
+| Decode throughput | 0.888 tokens/s | **1.712 tokens/s (+93%)** |
+| Mean response time | 42.41 s | **24.50 s** |
+
+This separate [experimental setup](NATIVE.md) used a 3B draft model and four short prompts. It requires extra memory and a compatible native build. The standard Windows installer uses the CPU backend. The 70B run remained much slower than the separate 3B reference of 47.06 tokens/s.
+
+### Memory, storage and exactness
+
+- **About 50% less KV cache** on four native GGUF tests. For 70B, the cache fell from 160 to 80 MiB when a short request fit in 256 tokens instead of 512. This measures the attention cache alone. Total RAM and VRAM savings were not established.
+- **1.23 GB saved on disk** across five model artifacts, from 26.12 to 24.89 GB (4.71%). Every restored file matched its original SHA-256. Restore archives before inference.
+- **100% output match in the tested comparisons.** All 24 paired CPU answers and all 128 generated tokens in the native 70B comparison matched their respective baselines. The SHA-256 hashes of the recorded float32 logits also matched. These comparisons use the same supplied weights, including existing quantization. They cannot guarantee identical results for every prompt, device or sampling setting.
+
+[Publishing checklist](PUBLISHING.md)
 
 Hardware, format and architecture support depend on the installed backends. Measurements are from one Windows PC. Restore archives before inference.
 
