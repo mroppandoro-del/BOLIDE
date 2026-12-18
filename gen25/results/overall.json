@@ -1,0 +1,59 @@
+{
+  "cpu": {
+    "smol-q8.gguf": {
+      "session": 1.540936436884555,
+      "followup": 2.4124410342508567,
+      "followup_first": 3.4756919305028107,
+      "decode": 0.9254454270382036
+    },
+    "draft16.gguf": {
+      "session": 1.754431262963944,
+      "followup": 2.6902484178230717,
+      "followup_first": 4.241319063196619,
+      "decode": 1.0677166778209517
+    },
+    "Llama-3.2-3B-Instruct-Q4_K_S.gguf": {
+      "session": 1.6686767915454184,
+      "followup": 2.4850352991859332,
+      "followup_first": 3.705129215608144,
+      "decode": 0.99979024526449
+    },
+    "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf": {
+      "session": 1.7238218421989797,
+      "followup": 2.595939770866778,
+      "followup_first": 3.778498447036922,
+      "decode": 1.0003678766382031
+    }
+  },
+  "geometric_mean": {
+    "session": 1.6699229056431004,
+    "followup": 2.543718604912268,
+    "followup_first": 3.7902356020690435,
+    "decode": 0.9970544317305136
+  },
+  "storage": {
+    "bytes": 26122536232,
+    "archive": 24892990531,
+    "zstd": 25871878446,
+    "weighted_reduction": 0.047068389151808776,
+    "mean_reduction": 0.11318770855977763
+  },
+  "previous_native_kv_mib": {
+    "q8": [
+      11.25,
+      5.63
+    ],
+    "llama3": [
+      56.0,
+      28.0
+    ],
+    "qwen7": [
+      28.0,
+      14.0
+    ],
+    "llama70": [
+      160.0,
+      80.0
+    ]
+  }
+}

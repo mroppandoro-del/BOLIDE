@@ -1,0 +1,2 @@
+llama_context: n_ctx_seq (512) < n_ctx_train (8192) -- the full capacity of the model will not be utilized
+{"engine": "portable", "shards": 1, "bytes": 144811360, "architecture": "llama", "parameters": 134515008, "estimated_kv": 11796480, "layers": 0, "placement": null, "available_ram": 17128030208, "formats": {"Q8_0": 142884864, "F32": 140544}, "iq_path": "standard", "threads": 6, "profile": "58e06b00f51df269b63d7d80a2485dd6683ad9e85ac49aef76552df0f4ea8adc.json", "model": "smol-q8.gguf"}

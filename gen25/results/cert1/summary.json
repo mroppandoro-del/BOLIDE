@@ -1,0 +1,42 @@
+{
+  "key": "5698866b09a3bbb4679a017d9ddc3b5714489de8d54e52c9b78443c4eadbe8dc",
+  "threads": 12,
+  "tested": 8,
+  "exact": true,
+  "rust": true,
+  "batch": true,
+  "bench": {
+    "plain": {
+      "outputs": 72,
+      "decode_tps": 0.8354856727950053,
+      "total_tps": 0.5659922028440948,
+      "wall_s": 127.21023300003435,
+      "first_s": 50.60806200001389,
+      "decode_s": 76.60215140003129,
+      "peak_working_set": 19406966784
+    },
+    "rust": {
+      "outputs": 72,
+      "decode_tps": 1.0738706329492915,
+      "total_tps": 0.7122901232700473,
+      "wall_s": 101.0824067999929,
+      "first_s": 41.48489109998627,
+      "decode_s": 59.59749529999681,
+      "peak_working_set": 19408818176
+    },
+    "batch": {
+      "outputs": 72,
+      "decode_tps": 1.3432805468649018,
+      "total_tps": 0.9060884500138071,
+      "wall_s": 79.46244099999603,
+      "first_s": 31.81786560002365,
+      "decode_s": 47.64455209998414,
+      "peak_working_set": 23500853248
+    }
+  },
+  "results": {
+    "plain": "ef65664731ba039d4de1173f0106cad99797d0b34a21b4d708ce998de8ec1d4d",
+    "rust": "3976aaf03f2a3f8f669875de4a2c47717768af2152e8d761abc81ba459c8a468",
+    "batch": "c7c4996ecd2f52f2ab8183dfd19b1b9c8e34b6bd1323d38c37a50b0d52eb3106"
+  }
+}

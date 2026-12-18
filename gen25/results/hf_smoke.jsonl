@@ -1,0 +1,1 @@
+{"engine": "transformers", "device": "cpu", "architecture": "llama", "seq2seq": false, "dtype": "torch.bfloat16", "context": 512, "text": "\nass", "tokens": [2, 198, 1, 520], "prompt_tokens": 10, "reused": 0, "restored": false, "proposed": 0, "accepted": 0, "decode_calls": 3, "ttft_ms": 583.725599994068, "decode_s": 0.10544030000164639, "tps": 28.45211935050599}

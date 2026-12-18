@@ -1,0 +1,106 @@
+# BOLIDE | Local model inference and lossless storage
+
+BOLIDE runs local GGUF and SafeTensors models. It can reuse completed prompt batches across related GGUF requests, size the native KV cache for short requests and archive model files in independently recoverable blocks. A specialized Windows extension shares selected matrix operations between an AVX2 CPU and a CUDA GPU.
+
+Across four CPU models, shared-document sessions ran **1.67x faster** and follow-up answers ran **2.54x faster**. Decode throughput alone was essentially unchanged (0.997x). All 24 paired answers matched token IDs and float32 logit hashes.
+
+**[Cross-model results](BENCHMARKS.md)** | [Native acceleration case study](NATIVE.md) | [Publishing checklist](PUBLISHING.md)
+
+Hardware, format and architecture support depend on the installed backends. Measurements are from one Windows PC. Restore archives before inference.
+
+## Install and chat on Windows
+
+1. Install [64-bit Python 3.11](https://www.python.org/downloads/windows/) with Tcl/Tk and **Add Python to PATH** enabled. Check that `python --version` shows 3.11.
+2. On GitHub select **Code → Download ZIP** and extract everything to a writable folder. Developers can also clone with `git clone https://github.com/mroppandoro-del/BOLIDE.git`.
+3. Double-click **Install.cmd** once. It needs internet access to install a CPU build of llama-cpp-python and dependencies in a private .venv folder. Wait for “Ready”.
+4. Double-click **Start-BOLIDE.cmd**. Choose **Open GGUF** and select your own local instruction-tuned .gguf file with a chat template. Start small, for example a 0.5B or 3B instruct model that fits your RAM. No weights are included.
+5. Try “Draft a three-day study plan.” Press **Enter** to send or **Shift+Enter** for a new line. Follow up with “Turn that into a checklist.” The first reply includes model loading time. Each answer appears when complete.
+
+**New chat** clears the transcript and unloads the model. **Stop** ends generation and discards model history while leaving the transcript visible. Copy anything you need before closing. The app keeps no chat log. The 2,048-token window includes up to 256 new tokens per response. Older turns can drop out. Use the CLI below for different limits.
+
+**Open folder** requires the optional SafeTensors dependencies below and a compatible local model with tokenizer and chat template. For Linux or macOS, follow the manual installation below with Python 3.11 and Tk, then run `python desktop.py` in the activated environment. Desktop testing covered Windows x64 CPU GGUF only.
+
+If the window fails to open, run `.venv\Scripts\python.exe desktop.py` from the extracted folder to see diagnostics. If the installer cannot find a wheel, check your Python version and platform or install a compatible backend manually.
+
+## License
+
+BOLIDE's original code is open source under the [Apache License 2.0](LICENSE). Third-party software and model weights retain their own licenses. Check each model's terms before use or redistribution.
+
+## Everyday chat and writing in the terminal
+
+After setup, drop a local instruction-tuned GGUF or a compatible model folder onto **Bolide-Chat.cmd** on Windows. It uses the project's .venv if available. On other systems run the following command from your activated environment.
+
+    python gen25/launch.py model.gguf --chat --context 2048 --tokens 256
+
+Try “Write a short invitation to a school science fair.” Then ask “Make it friendlier and add a title.” BOLIDE passes previous turns to the model. Type /new to start over or /exit to quit. Each message is one line. Replies may stop at the output limit. Increase --tokens for longer answers and leave room for the prompt and conversation inside --context.
+
+Choose a small Instruct model for responsive chat. Model quality determines writing, reasoning and coding ability. Check facts and review generated code before running it. BOLIDE generates text. It does not automatically edit files or run generated programs.
+
+History stays in the running session. Older turns drop in pairs when space runs out. The launcher does not save a chat database. Terminal scrollback, redirected output and operating system logs may persist. /new resets the conversation without securely erasing memory. Only load trusted local files. Initial dependency installation and model acquisition require separate setup.
+
+Use Bolide.cmd for independent requests or Bolide-Fast.cmd for eligible calibrated acceleration. Shared-document benchmark results do not predict casual chat speed. The new chat mode was smoke-tested with Qwen2.5 0.5B on Windows using portable CPU and native CUDA. Multi-turn Transformers chat is unverified.
+
+### Troubleshooting
+
+- Missing template or role error? Choose a chat-tuned model with a compatible template. For plain text completion use --raw without --chat.
+- Out of memory? Reduce context length, close unused applications or use a smaller GGUF. Use --plan to inspect placement.
+- Missing llama_cpp? Activate the environment used during setup and install a compatible llama-cpp-python build. CPU mode works without the optional native extension.
+- Unexpected output? Try /new and a more specific request. The model can still produce inaccurate answers.
+
+## Manual installation and CLI examples
+
+Use Python 3.11 in a clean environment. Run from the extracted release root.
+
+    python -m venv .venv
+    .venv\Scripts\Activate.ps1
+    python -m pip install -r gen25/requirements.txt
+
+For portable GGUF install a llama-cpp-python build appropriate to your machine. The CPU build tested here was 0.3.18. For local SafeTensors install compatible torch, transformers and safetensors packages. On Unix activate with the shell command “source .venv/bin/activate”.
+
+    python -m pip install llama-cpp-python==0.3.18
+    python gen25/launch.py model.gguf --device cpu --plan
+    python gen25/launch.py model.gguf "Name a planet." --device cpu --tokens 8
+    python gen25/launch.py model.gguf --interactive
+    python -m pip install torch transformers safetensors
+    python gen25/launch.py ./local-model-folder --device auto --tokens 16
+
+Use --raw for an unformatted continuation. A blank line ends interactive mode. Each prompt is independent. Standard numbered GGUF shards must stay together. On Windows drag a file or local model folder onto Bolide.cmd if the required Python packages are on PATH. Bolide-Fast.cmd also allows locally calibrated cooperative CUDA.
+
+| Route | Scope |
+|---|---|
+| Portable GGUF | Architectures and devices supported by the installed llama-cpp-python build. CPU tested on Windows. |
+| Local Transformers | SafeTensors with config and tokenizer. CPU tested. CUDA, MPS and XPU depend on PyTorch and have not been validated here. |
+| Native GGUF | Specific Windows x64 Ollama library build, CUDA and supported Llama or Qwen2 metadata. Version checks are enforced. |
+| Rust and cooperative CUDA | Native IQ2_XXS matrices, Haswell-class instruction set and compatible libraries. End-to-end acceleration tested on one 70B model and one PC. |
+
+## Lossless storage
+
+Actual temporary files, all metadata included, with per-frame byte checks and whole-file SHA-256 verification. The two Qwen shards are summed. Zstandard used level 3 with the same framing overhead. These savings apply to disk storage.
+
+| Source | Original bytes | BOLIDE bytes | Saved |
+|---|---:|---:|---:|
+| SmolLM BF16 SafeTensors | 269060552 | 178421432 | 33.69% |
+| SmolLM Q8 GGUF | 144811360 | 134285415 | 7.27% |
+| Llama 3B Q4_K_S | 1928200640 | 1813812264 | 5.93% |
+| Qwen 7B Q4_K_M | 4683073632 | 4410327827 | 5.82% |
+| Llama 70B IQ2_XXS | 19097390048 | 18356143593 | 3.88% |
+
+    ./gen25/codec/build.ps1
+    python gen25/codec/archive.py measure target.gguf --zstd
+    python gen25/codec/archive.py pack target.gguf target.b25
+    python gen25/codec/archive.py verify target.b25
+    python gen25/codec/archive.py restore target.b25 restored.gguf
+
+Keep the original. Only process trusted files. Output paths must be new. The codec is independent of CUDA. For Linux use a Rust cdylib build of gen25/codec/frame.rs with edition 2021 and optimization, writing .deps/g25/libframe.so. This Linux build has not been tested.
+
+## Evidence and tests
+
+    python gen23/test_decode.py
+    python gen24/test_bolide.py
+    python gen25/test_gen25.py
+    python gen25/codec/test_archive.py
+    python gen25/overall.py
+
+## Credits
+
+BOLIDE uses the [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/aa16847d7) GGML interfaces and quantization conventions, the gguf Python package, Rust, CUDA and optional Transformers backends. The INT8 experiment follows [NVIDIA's PTX matrix fragment specification](https://docs.nvidia.com/cuda/archive/12.2.1/parallel-thread-execution/). No model weights, installed libraries or machine profiles are distributed. See PUBLISHING.md before publishing.

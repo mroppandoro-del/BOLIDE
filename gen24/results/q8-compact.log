@@ -1,0 +1,10 @@
+load_tensors: offloaded 31/31 layers to GPU
+load_tensors:   CPU_Mapped model buffer size =    28.69 MiB
+load_tensors:        CUDA0 model buffer size =   136.49 MiB
+llama_context:  CUDA_Host  output buffer size =     0.19 MiB
+llama_kv_cache:      CUDA0 KV buffer size =     5.63 MiB
+sched_reserve:      CUDA0 compute buffer size =    12.60 MiB
+sched_reserve:  CUDA_Host compute buffer size =     0.60 MiB
+{"engine": "native", "shards": 1, "bytes": 144811360, "architecture": "llama", "parameters": 134515008, "estimated_kv": 11796480, "layers": 31, "placement": {"gpu_free": 4126146560, "gpu_total": 4294967296, "available_ram": 26842812416, "planned_layers": 31, "layer_weight_bytes": 112942080, "layer_weights_and_kv": 154821888, "host_weight_bytes": 31869280, "host_kv": 0, "estimated_ram_left": 26274072224}, "available_ram": 26852450304, "formats": {"Q8_0": 142884864, "F32": 140544}, "threads": 6, "profile": "6e61043226837bca388e9c381c4ce91b5cc7d136b22ad8c214ab2d46bef0054d.json", "model": "smol-q8.gguf", "allocated_context": 256, "limit": 512}
+~llama_context:      CUDA0 compute buffer size is  12.5957 MiB, matches expectation of  12.5957 MiB
+~llama_context:  CUDA_Host compute buffer size is   0.5962 MiB, matches expectation of   0.5962 MiB

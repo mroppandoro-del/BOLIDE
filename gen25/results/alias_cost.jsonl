@@ -1,0 +1,4 @@
+{"method": "before", "regions": 32, "bytes": 348848128, "t_kernel": 0.140625, "t_user": 0.125, "pin": 0.004352600022684783, "validate": 0.25911720002477523, "release": 0.015006899993750267}
+{"method": "after", "regions": 32, "bytes": 373071872, "t_kernel": 0.09375, "t_user": 0.0625, "pin": 0.0035812999703921378, "validate": 0.15384699999412987, "release": 0.014717699988977984}
+{"method": "none", "regions": 32, "bytes": 385183744, "t_kernel": 0.0, "t_user": 0.0, "pin": 0.0022157999919727445, "validate": 0.0, "release": 0.12628560001030564}
+{"method": "before", "regions": 32, "bytes": 385183744, "t_kernel": 0.25, "t_user": 0.046875, "pin": 0.004299699954572134, "validate": 0.29523040002095513, "release": 0.01543390000006184}

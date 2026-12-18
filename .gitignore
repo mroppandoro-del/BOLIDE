@@ -1,0 +1,12 @@
+.deps/
+.venv/
+__pycache__/
+*.pyc
+*.gguf
+*.safetensors
+*.b25
+*.dll
+*.exe
+*.cubin
+gen*/profiles/
+*.zip

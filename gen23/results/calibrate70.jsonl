@@ -1,0 +1,10 @@
+{"model": "Llama-3.3-70B-Instruct-IQ2_XXS.gguf", "parameters": 70553706560, "context": 512, "threads": 6, "draft_available": false, "gpu_free": 4126146560, "gpu_total": 4294967296, "available_ram": 25060298752, "planned_layers": 11, "layer_weight_bytes": 2954526720, "layer_weights_and_kv": 2975498240, "host_weight_bytes": 16142863328, "host_kv": 146800640, "estimated_ram_left": 8233763872, "cpu_id": "562ec63197163efef8efb079a6f61b625af01ef90ecbcb8576be5faedef64d79", "fingerprint_recorded_after_run": true}
+{"threads": 4, "first_s": 7.931000500000664, "tps": 0.5133484561680757, "tokens": [3116, 11314, 13, 362, 20801, 6241], "token_match": true, "logit_match": true}
+{"threads": 6, "first_s": 6.465817500007688, "tps": 0.7103370218145503, "tokens": [3116, 11314, 13, 362, 20801, 6241], "token_match": true, "logit_match": true}
+{"threads": 8, "first_s": 5.403572199997143, "tps": 0.813949055188122, "tokens": [3116, 11314, 13, 362, 20801, 6241], "token_match": true, "logit_match": true}
+{"threads": 12, "first_s": 5.280583100000513, "tps": 0.8923200617854055, "tokens": [3116, 11314, 13, 362, 20801, 6241], "token_match": true, "logit_match": true}
+{"threads": 12, "first_s": 5.20070190000115, "tps": 0.8867947919617106, "tokens": [3116, 11314, 13, 362, 20801, 6241], "token_match": true, "logit_match": true}
+{"threads": 8, "first_s": 5.186905499998829, "tps": 0.8744750832145297, "tokens": [3116, 11314, 13, 362, 20801, 6241], "token_match": true, "logit_match": true}
+{"threads": 6, "first_s": 6.348113200001535, "tps": 0.7336109659581818, "tokens": [3116, 11314, 13, 362, 20801, 6241], "token_match": true, "logit_match": true}
+{"threads": 4, "first_s": 8.207811100000981, "tps": 0.522873684489497, "tokens": [3116, 11314, 13, 362, 20801, 6241], "token_match": true, "logit_match": true}
+{"median_tps": {"4": 0.5181110703287863, "6": 0.7219739938863661, "8": 0.8442120692013259, "12": 0.889557426873558}, "recommended_threads": 12, "verify_s": {"1": 1.0776306000043405, "2": 2.1331925000049523, "4": 4.010451149995788, "6": 6.009047700004885}, "break_even_committed": {"1": 1.0, "2": 1.9795210900621791, "4": 3.7215453514215673, "6": 5.576166545364137}}

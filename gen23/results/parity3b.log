@@ -1,0 +1,9 @@
+load_tensors: offloaded 29/29 layers to GPU
+load_tensors:   CPU_Mapped model buffer size =   308.23 MiB
+load_tensors:        CUDA0 model buffer size =  1831.40 MiB
+llama_context:  CUDA_Host  output buffer size =     0.49 MiB
+llama_kv_cache:      CUDA0 KV buffer size =    56.00 MiB
+sched_reserve:      CUDA0 compute buffer size =    34.38 MiB
+sched_reserve:  CUDA_Host compute buffer size =     3.06 MiB
+~llama_context:      CUDA0 compute buffer size is  34.3770 MiB, matches expectation of  34.3770 MiB
+~llama_context:  CUDA_Host compute buffer size is   3.0649 MiB, matches expectation of   3.0649 MiB
