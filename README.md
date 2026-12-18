@@ -12,8 +12,6 @@ BOLIDE runs local GGUF and SafeTensors models. It can reuse completed prompt bat
 
 We tested BOLIDE on an **HP ZBook 15 G6 mobile workstation** running Windows 11 Pro for Workstations, with an Intel Xeon E-2286M (2.40 GHz base), 32 GiB of RAM and an NVIDIA Quadro T1000 **laptop GPU with 4 GiB of VRAM**. The CPU suite below used six threads and no GPU acceleration. The native experiments used the CPU and GPU together.
 
-[Compare the ZBook with an RTX 3060 laptop](#laptop-comparison)
-
 ## What changed in practice
 
 | CPU model | Without reuse | With BOLIDE reuse | Follow-up speedup |
@@ -37,17 +35,6 @@ A **19.10 GB Llama 3.3 70B Instruct IQ2_XXS** model ran on a machine with a **4 
 | Mean response time | 42.41 s | **24.50 s** |
 
 This separate [experimental setup](NATIVE.md) used a 3B draft model and four short prompts. It requires extra memory and a compatible native build. The standard Windows installer uses the CPU backend. The 70B run remained much slower than the separate 3B reference of 47.06 tokens/s.
-
-### Laptop comparison
-
-These are independent measurements of **decode speed**. They exclude the prompt-processing time included in the follow-up table above.
-
-| Laptop | Engine and placement | Model | Decode tokens/s |
-|---|---|---|---:|
-| HP ZBook 15 G6 · Xeon E-2286M · Quadro T1000 4 GiB | BOLIDE native, CPU + GPU | Qwen2.5 7B Instruct Q4_K_M | [11.99 and 12.26](gen24/results/qwen7.jsonl) |
-| Core i7-12700H · GeForce RTX 3060 Laptop GPU 6 GB | Standard llama.cpp without BOLIDE, full GPU offload | Llama 2 7B Q4_0 | [75.2](https://zhuoqidev.com/en/posts/mac-for-local-llms/) |
-
-The ZBook generated five tokens per follow-up in two short trials. The external RTX 3060 laptop test used llama-bench with 128 generated tokens. Both are 7B-class models, but the weights, quantization, hardware, placement and test lengths differ. The figures cannot isolate the effect of BOLIDE. For a controlled comparison, see the same-laptop 70B results above.
 
 ### Memory, storage and exactness
 
