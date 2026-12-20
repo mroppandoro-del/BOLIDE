@@ -1,0 +1,4 @@
+depth 3 width 1 {'passes': 7, 'tokens_per_pass': 3.57, 'decode_tps': 1.129, 'matches_stock_greedy': True}
+depth 6 width 1 {'passes': 5, 'tokens_per_pass': 5.2, 'decode_tps': 1.289, 'matches_stock_greedy': True}
+depth 6 width 2 {'passes': 5, 'tokens_per_pass': 5.2, 'decode_tps': 0.937, 'matches_stock_greedy': True}
+depth 8 width 1 {'passes': 5, 'tokens_per_pass': 6.4, 'decode_tps': 1.219, 'matches_stock_greedy': True}

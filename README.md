@@ -46,6 +46,19 @@ This separate [experimental setup](NATIVE.md) used a 3B draft model and four sho
 
 Hardware, format and architecture support depend on the installed backends. Measurements are from one Windows PC. Restore archives before inference.
 
+## Generation 26 research: an exact 70B engine
+
+Research branch in [gen26/](gen26/README.md); not yet part of the installer. BOLIDE now has its own Llama forward pass. It is **bit-identical to stock llama.cpp** (llama-cpp-python 0.3.18 CPU, f16 KV cache, no flash attention, no weight repacking): every logit of a Llama 3.3 70B IQ2_XXS run matched. It is also **batch-invariant**. A wide pass, or a tree of drafted tokens, returns exactly the logits that sequential single-token decoding would. Stock llama.cpp is not batch-invariant here: its attention uses a different summation order for prompt batches than for single-token decode.
+
+That makes exact tree speculation possible. A 3B draft proposes tokens, and the 70B verifies a whole tree in one pass, with weights streamed from host RAM over PCIe. Exact CUDA kernels cover IQ2_XXS, Q2_K, Q4_K and Q5_K. On the tested laptop, a 24-token greedy continuation:
+
+| 70B IQ2_XXS decoding, same prompt | Tokens/s | Output |
+|---|---:|---|
+| Stock llama.cpp, CPU | 0.50 | reference |
+| BOLIDE exact tree speculation (depth-6 draft chain, CPU + GPU) | 1.29 | identical token IDs |
+
+This short prompt is repetitive, so acceptance is high (5.2 tokens per verification pass). Other text will accept fewer tokens. See [gen26/README.md](gen26/README.md) for kernels, measurements, tests and limits.
+
 ## Install and chat on Windows
 
 1. Install [64-bit Python 3.11](https://www.python.org/downloads/windows/) with Tcl/Tk and **Add Python to PATH** enabled. Check that `python --version` shows 3.11.

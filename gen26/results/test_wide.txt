@@ -1,0 +1,33 @@
+﻿blk.13.ffn_up.weight     n= 8192 cols= 1 bit-exact, -128 fixups=20
+blk.13.ffn_up.weight     n= 8192 cols= 2 bit-exact, -128 fixups=56
+blk.13.ffn_up.weight     n= 8192 cols= 3 bit-exact, -128 fixups=101
+blk.13.ffn_up.weight     n= 8192 cols= 7 bit-exact, -128 fixups=187
+blk.13.ffn_up.weight     n= 8192 cols= 8 bit-exact, -128 fixups=280
+blk.13.ffn_up.weight     n= 8192 cols=13 bit-exact, -128 fixups=350
+blk.13.ffn_up.weight     n= 8192 cols=32 bit-exact, -128 fixups=1019
+blk.13.ffn_up.weight     n= 8192 cols=64 bit-exact, -128 fixups=2073
+blk.13.ffn_down.weight   n=28672 cols= 1 bit-exact, -128 fixups=131
+blk.13.ffn_down.weight   n=28672 cols= 2 bit-exact, -128 fixups=218
+blk.13.ffn_down.weight   n=28672 cols= 3 bit-exact, -128 fixups=393
+blk.13.ffn_down.weight   n=28672 cols= 7 bit-exact, -128 fixups=776
+blk.13.ffn_down.weight   n=28672 cols= 8 bit-exact, -128 fixups=815
+blk.13.ffn_down.weight   n=28672 cols=13 bit-exact, -128 fixups=1450
+blk.13.ffn_down.weight   n=28672 cols=32 bit-exact, -128 fixups=3464
+blk.13.ffn_down.weight   n=28672 cols=64 bit-exact, -128 fixups=6901
+blk.40.attn_q.weight     n= 8192 cols= 1 bit-exact, -128 fixups=20
+blk.40.attn_q.weight     n= 8192 cols= 2 bit-exact, -128 fixups=56
+blk.40.attn_q.weight     n= 8192 cols= 3 bit-exact, -128 fixups=101
+blk.40.attn_q.weight     n= 8192 cols= 7 bit-exact, -128 fixups=187
+blk.40.attn_q.weight     n= 8192 cols= 8 bit-exact, -128 fixups=280
+blk.40.attn_q.weight     n= 8192 cols=13 bit-exact, -128 fixups=350
+blk.40.attn_q.weight     n= 8192 cols=32 bit-exact, -128 fixups=1019
+blk.40.attn_q.weight     n= 8192 cols=64 bit-exact, -128 fixups=2073
+blk.40.attn_k.weight     n= 8192 cols= 1 bit-exact, -128 fixups=20
+blk.40.attn_k.weight     n= 8192 cols= 2 bit-exact, -128 fixups=56
+blk.40.attn_k.weight     n= 8192 cols= 3 bit-exact, -128 fixups=101
+blk.40.attn_k.weight     n= 8192 cols= 7 bit-exact, -128 fixups=187
+blk.40.attn_k.weight     n= 8192 cols= 8 bit-exact, -128 fixups=280
+blk.40.attn_k.weight     n= 8192 cols=13 bit-exact, -128 fixups=350
+blk.40.attn_k.weight     n= 8192 cols=32 bit-exact, -128 fixups=1019
+blk.40.attn_k.weight     n= 8192 cols=64 bit-exact, -128 fixups=2073
+PASS 105560 outputs bit-identical to scalar dot::<14>

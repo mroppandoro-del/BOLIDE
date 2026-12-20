@@ -1,0 +1,6 @@
+{"layer": 13, "cols": 8, "cpu_frac": 0.0, "threads": 6, "pass_ms": 33.14, "ms_per_col": 4.142, "effective_gbps": 6.59, "bit_exact": true, "reps": 3}
+{"layer": 13, "cols": 8, "cpu_frac": 0.2, "threads": 6, "pass_ms": 27.54, "ms_per_col": 3.442, "effective_gbps": 7.93, "bit_exact": true, "reps": 3}
+{"layer": 13, "cols": 8, "cpu_frac": 0.3, "threads": 6, "pass_ms": 23.89, "ms_per_col": 2.986, "effective_gbps": 9.14, "bit_exact": true, "reps": 3}
+{"layer": 13, "cols": 16, "cpu_frac": 0.0, "threads": 6, "pass_ms": 32.49, "ms_per_col": 2.031, "effective_gbps": 6.72, "bit_exact": true, "reps": 3}
+{"layer": 13, "cols": 16, "cpu_frac": 0.2, "threads": 6, "pass_ms": 27.37, "ms_per_col": 1.711, "effective_gbps": 7.98, "bit_exact": true, "reps": 3}
+{"layer": 13, "cols": 16, "cpu_frac": 0.3, "threads": 6, "pass_ms": 29.66, "ms_per_col": 1.854, "effective_gbps": 7.37, "bit_exact": true, "reps": 3}

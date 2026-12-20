@@ -1,0 +1,14 @@
+repack: repack tensor blk.26.attn_v.weight with q4_K_8x8
+repack: repack tensor blk.26.attn_output.weight with q4_K_8x8
+repack: repack tensor blk.26.ffn_gate.weight with q4_K_8x8
+repack: repack tensor blk.27.attn_k.weight with q4_K_8x8
+repack: repack tensor blk.27.attn_v.weight with q4_K_8x8
+repack: repack tensor blk.27.attn_output.weight with q4_K_8x8
+repack: repack tensor blk.27.ffn_gate.weight with q4_K_8x8
+set_abort_callback: call
+{"nodes": 13, "committed": 1, "draft_s": 1.79, "verify_s": 9.82}
+{"nodes": 13, "committed": 4, "draft_s": 0.55, "verify_s": 9.27}
+{"nodes": 13, "committed": 7, "draft_s": 0.53, "verify_s": 9.13}
+{"nodes": 13, "committed": 7, "draft_s": 0.62, "verify_s": 9.09}
+{"nodes": 13, "committed": 7, "draft_s": 0.56, "verify_s": 9.12}
+{"prompt": "The capital of France is", "tokens": [12366, 627, 791, 6864, 315, 10057, 374, 20437, 627, 791, 6864, 315, 15704, 374, 22463, 627, 791, 6864, 315, 6457, 374, 27286, 627, 791], "passes": 5, "tokens_per_pass": 5.2, "decode_tps": 0.515, "prefill_s": 25.7, "text": " Paris.\\nThe capital of Germany is Berlin.\\nThe capital of Italy is Rome.\\nThe capital of Japan is Tokyo.\\nThe", "matches_stock_greedy": true, "ref_len": 24}

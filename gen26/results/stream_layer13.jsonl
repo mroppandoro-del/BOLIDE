@@ -1,0 +1,13 @@
+{"layer": 13, "iq2_mb": 218.4, "chunk_rows": {"blk.13.attn_q.weight": 3776, "blk.13.attn_k.weight": 3776, "blk.13.attn_output.weight": 3776, "blk.13.ffn_gate.weight": 3776, "blk.13.ffn_up.weight": 3776, "blk.13.ffn_down.weight": 1056}, "pcie_floor_ms": 18.2}
+{"layer": 13, "cols": 16, "cpu_frac": 0.0, "threads": 6, "pass_ms": 42.41, "ms_per_col": 2.65, "effective_gbps": 5.15, "bit_exact": true, "reps": 3}
+{"layer": 13, "cols": 16, "cpu_frac": 0.1, "threads": 6, "pass_ms": 36.69, "ms_per_col": 2.293, "effective_gbps": 5.95, "bit_exact": true, "reps": 3}
+{"layer": 13, "cols": 16, "cpu_frac": 0.2, "threads": 6, "pass_ms": 34.48, "ms_per_col": 2.155, "effective_gbps": 6.33, "bit_exact": true, "reps": 3}
+{"layer": 13, "cols": 16, "cpu_frac": 0.3, "threads": 6, "pass_ms": 29.9, "ms_per_col": 1.869, "effective_gbps": 7.3, "bit_exact": true, "reps": 3}
+{"layer": 13, "cols": 32, "cpu_frac": 0.0, "threads": 6, "pass_ms": 42.97, "ms_per_col": 1.343, "effective_gbps": 5.08, "bit_exact": true, "reps": 3}
+{"layer": 13, "cols": 32, "cpu_frac": 0.1, "threads": 6, "pass_ms": 37.28, "ms_per_col": 1.165, "effective_gbps": 5.86, "bit_exact": true, "reps": 3}
+{"layer": 13, "cols": 32, "cpu_frac": 0.2, "threads": 6, "pass_ms": 35.02, "ms_per_col": 1.094, "effective_gbps": 6.24, "bit_exact": true, "reps": 3}
+{"layer": 13, "cols": 32, "cpu_frac": 0.3, "threads": 6, "pass_ms": 40.22, "ms_per_col": 1.257, "effective_gbps": 5.43, "bit_exact": true, "reps": 3}
+{"layer": 13, "cols": 64, "cpu_frac": 0.0, "threads": 6, "pass_ms": 62.84, "ms_per_col": 0.982, "effective_gbps": 3.48, "bit_exact": true, "reps": 3}
+{"layer": 13, "cols": 64, "cpu_frac": 0.1, "threads": 6, "pass_ms": 55.11, "ms_per_col": 0.861, "effective_gbps": 3.96, "bit_exact": true, "reps": 3}
+{"layer": 13, "cols": 64, "cpu_frac": 0.2, "threads": 6, "pass_ms": 55.06, "ms_per_col": 0.86, "effective_gbps": 3.97, "bit_exact": true, "reps": 3}
+{"layer": 13, "cols": 64, "cpu_frac": 0.3, "threads": 6, "pass_ms": 77.63, "ms_per_col": 1.213, "effective_gbps": 2.81, "bit_exact": true, "reps": 3}
