@@ -44,9 +44,13 @@ class GpuIQ2:
         self.chunk_rows = {k: max(64, int(chunk_mb * 1e6 // self.rb[k]) // 64 * 64) for k in names}
         # Resident raw weights (device) for tensors in pass order until the budget is used.
         self.dev, budget = {}, int(resident_gb * 1e9)
-        for k in names:
+        # K-quant weights first (then they cost no PCIe and run on the GPU for any width), then IQ2 in pass order
+        prio = [k for k in names if self.kind[k] != 'IQ2_XXS'] + [k for k in names if self.kind[k] == 'IQ2_XXS']
+        for k in prio:
             nbytes = (self.rows[k] - self.cpu_rows(k)) * self.rb[k]
-            if nbytes > budget: break
+            if nbytes > budget:
+                if self.kind[k] == 'IQ2_XXS': break
+                continue
             d = dmalloc(nbytes)
             w = eng.t[k][2]
             check(rt.cudaMemcpy(d, P(np.ascontiguousarray(w[self.cpu_rows(k):]).ctypes.data), S(nbytes), 1))
@@ -167,11 +171,14 @@ class GpuIQ2:
         w = self.eng.t[name][2]
         rows, rb = w.shape; nb = rb // BLOCK[self.kind[name]]; cols = q.shape[0]
         assert cols <= self.max_cols
+        T = time.perf_counter
+        t_a = T()
         cr = self.cpu_rows(name, self.pass_frac)
         futs = []
         if cr:
             step = -(-cr // self.eng.threads); step = -(-step // 4) * 4
             futs = [pool.submit(prep.run, lib, w, y, lo, min(cr, lo + step), rows) for lo in range(0, cr, step)]
+        t_b = T(); self.prof['submit'] = self.prof.get('submit', 0) + t_b - t_a
         xa, xd = lane_major(q)
         check(rt.cudaMemcpyAsync(self.xa, P(xa.ctypes.data), S(xa.nbytes), 1, self.comp_s))
         check(rt.cudaMemcpyAsync(self.xd, P(xd.ctypes.data), S(xd.nbytes), 1, self.comp_s))
@@ -180,6 +187,7 @@ class GpuIQ2:
             check(rt.cudaMemcpyAsync(self.xb, P(xb.ctypes.data), S(xb.nbytes), 1, self.comp_s))
             self._xb_keep = xb
         gr = rows - cr
+        t_c = T(); self.prof['upload'] = self.prof.get('upload', 0) + t_c - t_b
         while self.n_use < len(self.sched) and self.sched[self.n_use][0] == name:
             self._pump()
             i = self.n_use; _, lo, hi = self.sched[i]
@@ -199,6 +207,7 @@ class GpuIQ2:
                     self._fused(src, nb, hi - lo, cols, out_ptr, gr, self.comp_s)
             self.n_use += 1
         self._pump()
+        self.prof['launch'] = self.prof.get('launch', 0) + T() - t_c
         out = np.empty((cols, gr), np.float32)
         t0 = time.perf_counter()
         check(rt.cudaMemcpyAsync(P(out.ctypes.data), self.dy, S(out.nbytes), 2, self.comp_s))

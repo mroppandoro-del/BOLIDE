@@ -108,6 +108,20 @@ BOLIDE now runs the Llama 3.3 70B forward pass itself. It is **bit-identical to 
 
 The prompt is repetitive, so acceptance here is high. Pass cost (GPU streaming, Rust attention): about 2.5 s for 2 nodes, 2.8 s for 8, 4.0 s for 16, 11 s for 64. The fixed cost is mostly the IQ2 stream: about 14 GB per pass over PCIe plus decode. The per-node cost is the GPU int8 product (about 80 ms per node model-wide) plus K-quant matmuls still on the CPU (about 40 ms). The T1000's integer throughput puts the GPU product's floor near 20 ms per node.
 
+## Measured: varied prompts (honest benchmark)
+
+`python gen26/bench_spec.py --ref` records stock llama.cpp greedy continuations, one token per decode: 32 tokens, raw prompts, CPU, same settings as above. `python gen26/bench_spec.py --depth 8` regenerates them with BOLIDE exact tree speculation (3B draft chain, GPU streaming). **Every continuation matched the stock token IDs.**
+
+| Prompt | Stock llama.cpp t/s | BOLIDE t/s (depth 8) | Tokens per pass | Speedup |
+|---|---:|---:|---:|---:|
+| Story ("Once upon a time…") | 0.543 | 0.978 | 4.12 | 1.80x |
+| Code (Python docstring) | 0.558 | 1.880 | 7.20 | 3.37x |
+| Explanation (photosynthesis) | 0.559 | 2.063 | 8.00 | 3.69x |
+| Q&A ("Why is the sky blue?") | 0.568 | 1.925 | 7.40 | 3.39x |
+| **Geometric mean** | 0.557 | **1.644** | | **2.95x** |
+
+Depth sweep, geometric mean t/s: depth 4 1.305, depth 8 1.644, depth 12 1.563, depth 16 1.309. Confidence-adaptive depth up to 16 (stop when the draft's top-1 probability falls below p): p=0.5 1.609, p=0.7 1.620. One run each on one laptop; thermal variance applies. Per verification cycle, the remaining costs are about 1.9 s of fixed pass time (PCIe weight stream, GPU decode and product, Python orchestration), about 0.12 s per tree node, and about 0.11 s per draft token on the CPU.
+
 ## Found: runtime fragility
 
 Ollama self-updated on 2026-12-18 05:56. The pinned `libllama.dll` (ABI hash `4e3334dc...`) is gone and no copy exists on this machine, so the Gen 23 to 25 native and accelerated 70B paths refuse to start. The portable llama-cpp-python route is unaffected. Fix: build and vendor a pinned GGML/llama.cpp ourselves instead of borrowing Ollama's DLLs.

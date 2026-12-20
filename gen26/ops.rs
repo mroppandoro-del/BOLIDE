@@ -288,6 +288,11 @@ pub unsafe extern "C" fn g_attn_batch(
 #[no_mangle]
 pub unsafe extern "C" fn g_quant_rows(qf: unsafe extern "C" fn(*const f32, *mut u8, i64), rows: usize, n: usize,
                                       x: *const f32, out: *mut u8, out_row: usize, threads: usize) {
+    if threads <= 1 || rows * n < (1 << 21) {
+        // small batches: thread start-up costs far more than the quantization itself
+        for r in 0..rows { qf(x.add(r * n), out.add(r * out_row), n as i64); }
+        return;
+    }
     let (xp, op) = (x as usize, out as usize);
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|sc| {

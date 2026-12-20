@@ -57,7 +57,7 @@ That makes exact tree speculation possible. A 3B draft proposes tokens, and the 
 | Stock llama.cpp, CPU | 0.50 | reference |
 | BOLIDE exact tree speculation (depth-6 draft chain, CPU + GPU) | 1.29 | identical token IDs |
 
-This short prompt is repetitive, so acceptance is high (5.2 tokens per verification pass). Other text will accept fewer tokens. See [gen26/README.md](gen26/README.md) for kernels, measurements, tests and limits.
+On four varied prompts (story, code, explanation, Q&A; 32 tokens each), BOLIDE averaged **1.64 tokens/s against 0.56 for stock llama.cpp, 2.95x (geometric mean)**, from 1.8x on the story to 3.7x on the explanation. Every continuation was token-identical to stock greedy decoding. See [gen26/README.md](gen26/README.md) for kernels, measurements, tests and limits.
 
 ## Install and chat on Windows
 

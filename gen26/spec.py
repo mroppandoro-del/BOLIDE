@@ -11,6 +11,16 @@ sys.path.append(str(ROOT / '.deps/portable'))
 import llama_cpp
 
 
+def lookup(h, limit):
+    """Prompt-lookup drafting (from Gen 23): continue the latest earlier occurrence of the last k tokens."""
+    n = len(h)
+    for k in range(min(16, n // 2), 3, -1):
+        for i in range(n - k - 1, -1, -1):
+            if h[i:i + k] == h[-k:]:
+                return h[i + k:i + k + limit]
+    return []
+
+
 class Draft:
     """Stock llama.cpp draft model with explicit KV bookkeeping."""
     def __init__(self, path, threads=4, ctx=1024):
@@ -43,17 +53,22 @@ class Draft:
             chunk = seq[n:n + 512]; lg = self._decode(chunk, n); self.cache += chunk; n += len(chunk)
         return lg
 
-    def tree(self, seq, depth, width):
-        """Greedy chain of `depth` draft tokens after seq; each level also offers the next
-        `width-1` most likely tokens as leaf siblings. Returns (tokens, parents) without the root."""
+    def tree(self, seq, depth, width, min_p=0.0, min_depth=2):
+        """Greedy chain of up to `depth` draft tokens after seq; each level also offers the next
+        `width-1` most likely tokens as leaf siblings. With min_p > 0 the chain stops early once the
+        draft's top-1 probability falls below min_p (after min_depth tokens).
+        Returns (tokens, parents) without the root; parent indices refer to the verification batch (root = 0)."""
         lg = self.sync(seq).copy()
-        tokens, parents, parent = [], [], 0          # parent indices refer to the verification batch (root = 0)
+        tokens, parents, parent = [], [], 0
         for d in range(depth):
             top = np.argsort(-lg)[:width]
             base = len(tokens) + 1
             for j, t in enumerate(top):
                 tokens.append(int(t)); parents.append(parent)
-            parent = base                              # chain continues through the top-1 child
+            parent = base
+            if min_p > 0 and d + 1 >= min_depth:
+                z = lg - lg[top[0]]
+                if 1.0 / np.exp(z.astype(np.float64)).sum() < min_p: break
             if d < depth - 1:
                 lg = self._decode([int(top[0])], len(self.cache)).copy(); self.cache.append(int(top[0]))
         return tokens, parents
@@ -65,7 +80,8 @@ def main():
     ap.add_argument('--gen', type=int, default=24)
     ap.add_argument('--depth', type=int, default=6)
     ap.add_argument('--width', type=int, default=2)
-    ap.add_argument('--draft-threads', type=int, default=4)
+    ap.add_argument('--draft-threads', type=int, default=6)
+    ap.add_argument('--lookup', action='store_true', help='try free prompt-lookup drafting before the 3B draft')
     ap.add_argument('--overlap', action='store_true', help='pre-draft the next chain while the target verifies')
     ap.add_argument('--gpu', type=float, default=-1, help='CPU share of IQ2 rows; <0 disables GPU')
     ap.add_argument('--ref', default=str(ROOT / 'gen26/results/ref_logits_long.npz'))
@@ -89,8 +105,11 @@ def main():
     while len(out) < a.gen:
         seq = prompt + out + [nxt]
         td = time.perf_counter()
+        lk = lookup(seq, a.depth) if a.lookup else []
         if pre is not None and pre[0] == seq:
             dt, dp = pre[1], pre[2]; hit = True
+        elif len(lk) >= max(2, a.depth // 2):
+            dt, dp = list(lk), list(range(len(lk))); hit = 'lookup'   # chain: parent of token i is batch index i
         else:
             dt, dp = draft.tree(seq, a.depth, a.width); hit = False
         td = time.perf_counter() - td

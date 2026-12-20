@@ -107,7 +107,10 @@ class Engine:
         step = -(-rows // self.threads); step = -(-step // 4) * 4
         parts = [(lo, min(rows, lo + step)) for lo in range(0, rows, step)]
         if self.gpu is not None and name in self.on_gpu:
-            self.gpu.mm(name, q, Prepared(q), y, self.pool, self.lib)
+            self.prof['q8'] = self.prof.get('q8', 0) + time.perf_counter() - t0
+            t1 = time.perf_counter(); pq = Prepared(q) if self.gpu.cpu_rows(name, self.gpu.pass_frac) else None
+            self.prof['prep'] = self.prof.get('prep', 0) + time.perf_counter() - t1
+            self.gpu.mm(name, q, pq, y, self.pool, self.lib)
             self.prof['gpu_mm'] = self.prof.get('gpu_mm', 0) + time.perf_counter() - t0
             return y
         if kind == 'IQ2_XXS':
@@ -181,7 +184,7 @@ class Engine:
         pos = np.array([P + d for d in depth], np.int32)
         self.on_gpu = set()
         if self.gpu is not None and cols >= 2:
-            order = [k for k in self.quant_order() if self.t[k][0] == 'IQ2_XXS' or cols >= self.kq_gpu_min]
+            order = [k for k in self.quant_order() if self.t[k][0] == 'IQ2_XXS' or cols >= self.kq_gpu_min or k in self.gpu.dev]
             self.on_gpu = set(order)
             self.gpu.begin_pass(order, self.cpu_frac_for(cols), cols)
         emb_kind, _, emb = self.t['token_embd.weight']

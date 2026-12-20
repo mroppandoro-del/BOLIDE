@@ -1,0 +1,91 @@
+"""Varied-prompt benchmark of exact tree speculation vs stock llama.cpp greedy decoding.
+
+Stage 1 (--ref): stock llama.cpp (ref_llama.py settings) generates each continuation one token at a time
+and records token IDs and wall time. Stage 2 (default): the BOLIDE engine + 3B draft regenerates every
+continuation; tokens must match stage 1 exactly. Raw prompts (no chat template) keep both sides identical."""
+import argparse, json, subprocess, sys, time
+from pathlib import Path
+import numpy as np
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+PROMPTS = {
+    'story': 'Once upon a time, in a small village at the edge of a dark forest, there lived a',
+    'code': 'def fibonacci(n):\n    """Return the n-th Fibonacci number."""\n',
+    'explain': 'Photosynthesis is the process by which plants',
+    'qa': 'Question: Why is the sky blue?\nAnswer:',
+}
+OUT = HERE / 'results'
+
+
+def ref_stage(gen):
+    rows = {}
+    for name, prompt in PROMPTS.items():
+        f = OUT / f'ref_{name}.npz'
+        t0 = time.perf_counter()
+        r = subprocess.run([sys.executable, str(HERE / 'ref_llama.py'), '--prompt', prompt, '--gen', str(gen), '--out', str(f)],
+                           capture_output=True, text=True)
+        line = [l for l in r.stdout.splitlines() if 'decode steps in' in l][-1]
+        secs = float(line.rsplit('in ', 1)[1].rstrip('s'))
+        steps = int(line.split(' decode steps')[0].rsplit(' ', 1)[1])
+        rows[name] = dict(stock_s=secs, steps=steps, stock_tps=round(steps / secs, 3))
+        print(json.dumps(dict(prompt=name, **rows[name])), flush=True)
+    (OUT / 'bench_ref.json').write_text(json.dumps(rows, indent=1))
+
+
+def spec_stage(gen, depth, width, gpu, min_p=0.0):
+    sys.argv = [sys.argv[0]]
+    import spec
+    from engine import Engine
+    import llama_cpp
+    draft = spec.Draft(Path.home() / 'Downloads/Llama-3.2-3B-Instruct-Q4_K_S.gguf', threads=6)
+    eng = Engine(threads=8); eng.enable_gpu(cpu_frac=gpu)
+    vocab = llama_cpp.llama_model_get_vocab(draft.model)
+    results = {}
+    ref_meta = json.loads((OUT / 'bench_ref.json').read_text()) if (OUT / 'bench_ref.json').exists() else {}
+    for name, prompt in PROMPTS.items():
+        ref = np.load(OUT / f'ref_{name}.npz')
+        want = [int(t) for t in ref['tokens'][int(ref['n_prompt']):]]
+        buf = (llama_cpp.llama_token * 1024)()
+        n = llama_cpp.llama_tokenize(vocab, prompt.encode(), len(prompt.encode()), buf, 1024, True, False)
+        toks = list(buf[:n])
+        assert toks == [int(t) for t in ref['tokens'][:int(ref['n_prompt'])]], 'tokenization differs'
+        eng.rewind(0)
+        lg = eng.forward(toks); eng.commit(list(range(len(toks)))); nxt = int(np.argmax(lg[-1]))
+        out, passes, t1 = [], [], time.perf_counter()
+        while len(out) < gen:
+            seq = toks + out + [nxt]
+            td = time.perf_counter(); dt, dp = draft.tree(seq, depth, width, min_p); td = time.perf_counter() - td
+            tokens, parents = [nxt] + dt, [-1] + dp
+            lg = eng.forward(tokens, parents)
+            path, cur = [0], 0
+            while True:
+                w = int(np.argmax(lg[cur]))
+                kids = [i for i, p in enumerate(parents) if p == cur and tokens[i] == w]
+                if not kids: break
+                cur = kids[0]; path.append(cur)
+            eng.commit(path); out += [tokens[i] for i in path]; nxt = w
+            passes.append(len(path))
+        wall = time.perf_counter() - t1
+        produced = sum(passes)
+        rm = ref_meta.get(name, {})
+        results[name] = dict(exact=out[:gen] == want[:gen], tokens_per_pass=round(produced / len(passes), 2),
+                             bolide_tps=round(produced / wall, 3), stock_tps=rm.get('stock_tps'),
+                             speedup=round((produced / wall) / rm['stock_tps'], 2) if rm.get('stock_tps') else None)
+        print(json.dumps(dict(prompt=name, **results[name])), flush=True)
+    tp = [r['bolide_tps'] for r in results.values()]
+    summary = dict(depth=depth, width=width, min_p=min_p, prompts=results, geo_mean_tps=round(float(np.exp(np.mean(np.log(tp)))), 3),
+                   all_exact=all(r['exact'] for r in results.values()))
+    (OUT / f'bench_spec_d{depth}w{width}p{min_p}.json').write_text(json.dumps(summary, indent=1))
+    print(json.dumps(summary))
+
+
+if __name__ == '__main__':
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--ref', action='store_true')
+    ap.add_argument('--gen', type=int, default=32)
+    ap.add_argument('--depth', type=int, default=8)
+    ap.add_argument('--width', type=int, default=1)
+    ap.add_argument('--gpu', type=float, default=0.2)
+    ap.add_argument('--minp', type=float, default=0.0)
+    a = ap.parse_args()
+    ref_stage(a.gen) if a.ref else spec_stage(a.gen, a.depth, a.width, a.gpu, a.minp)

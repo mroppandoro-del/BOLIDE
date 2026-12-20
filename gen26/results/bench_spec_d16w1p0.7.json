@@ -1,0 +1,37 @@
+{
+ "depth": 16,
+ "width": 1,
+ "min_p": 0.7,
+ "prompts": {
+  "story": {
+   "exact": true,
+   "tokens_per_pass": 2.67,
+   "bolide_tps": 0.981,
+   "stock_tps": 0.543,
+   "speedup": 1.81
+  },
+  "code": {
+   "exact": true,
+   "tokens_per_pass": 11.0,
+   "bolide_tps": 2.025,
+   "stock_tps": 0.558,
+   "speedup": 3.63
+  },
+  "explain": {
+   "exact": true,
+   "tokens_per_pass": 7.6,
+   "bolide_tps": 1.855,
+   "stock_tps": 0.559,
+   "speedup": 3.32
+  },
+  "qa": {
+   "exact": true,
+   "tokens_per_pass": 7.0,
+   "bolide_tps": 1.87,
+   "stock_tps": 0.568,
+   "speedup": 3.29
+  }
+ },
+ "geo_mean_tps": 1.62,
+ "all_exact": true
+}
