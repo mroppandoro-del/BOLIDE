@@ -235,6 +235,74 @@ __device__ void gemv16(const u8* __restrict__ w, const float* __restrict__ x, fl
         }
 }
 
+
+// 32 values per lane, a quarter warp (8 lanes) per block: lane h (0..7) reads qs bytes [16h, 16h+16) with one
+// 16-byte load: pair c = h/2, offset o = 16*(h%2); low nibbles -> group 2c values o..o+15, high -> group 2c+1.
+template <int T> __device__ __forceinline__ void deq32(const u8* b, int h, float* lo, float* hi) {
+    const int c = h >> 1, o = (h & 1) * 16;
+    unsigned dd = *(const unsigned*)b;
+    float d = h2f((u16)dd), dmin = h2f((u16)(dd >> 16));
+    int s0, m0, s1, m1; scales12(b, 2 * c, s0, m0); scales12(b, 2 * c + 1, s1, m1);
+    float d0 = d * s0, n0 = dmin * m0, d1 = d * s1, n1 = dmin * m1;
+    uint4 q = *(const uint4*)(b + (T == 12 ? 16 : 48) + 32 * c + o);
+    unsigned qw[4] = {q.x, q.y, q.z, q.w}, hw[4] = {0, 0, 0, 0};
+    if (T == 13) { uint4 hh = *(const uint4*)(b + 16 + o); hw[0] = hh.x; hw[1] = hh.y; hw[2] = hh.z; hw[3] = hh.w; }
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            unsigned bb = (qw[i] >> (8 * k)) & 0xFF, hb = (hw[i] >> (8 * k)) & 0xFF;
+            int l = bb & 0xF, u = bb >> 4;
+            if (T == 13) { l |= ((hb >> (2 * c)) & 1) << 4; u |= ((hb >> (2 * c + 1)) & 1) << 4; }
+            lo[4 * i + k] = d0 * (float)l - n0; hi[4 * i + k] = d1 * (float)u - n1;
+        }
+}
+
+template <int T, int BS, int R>
+__device__ void gemv32(const u8* __restrict__ w, const float* __restrict__ x, float* __restrict__ y, int nb, int rows,
+                       int cols, int ldx, int ldy) {
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, quarter = lane >> 3, h = lane & 7;
+    const int row0 = (blockIdx.x * 8 + warp) * R;
+    const int c0 = blockIdx.y * 8;
+    if (row0 >= rows) return;
+    const int nc = min(8, cols - c0);
+    float acc[R][8];
+#pragma unroll
+    for (int r = 0; r < R; ++r)
+#pragma unroll
+        for (int c = 0; c < 8; ++c) acc[r][c] = 0.f;
+    const size_t rb = (size_t)nb * BS;
+    const int cc = h >> 1, o = (h & 1) * 16;
+    for (int b = quarter; b < nb; b += 4) {
+        float vl[R][16], vh[R][16];
+#pragma unroll
+        for (int r = 0; r < R; ++r) deq32<T>(w + (size_t)min(row0 + r, rows - 1) * rb + (size_t)b * BS, h, vl[r], vh[r]);
+#pragma unroll
+        for (int c = 0; c < 8; ++c) {
+            if (c < nc) {
+                const float4* pl = (const float4*)(x + (size_t)(c0 + c) * ldx + b * 256 + 64 * cc + o);
+                const float4* ph = pl + 8;
+#pragma unroll
+                for (int i = 0; i < 4; ++i) {
+                    float4 a = pl[i], e = ph[i];
+#pragma unroll
+                    for (int r = 0; r < R; ++r)
+                        acc[r][c] += vl[r][4 * i] * a.x + vl[r][4 * i + 1] * a.y + vl[r][4 * i + 2] * a.z + vl[r][4 * i + 3] * a.w
+                                   + vh[r][4 * i] * e.x + vh[r][4 * i + 1] * e.y + vh[r][4 * i + 2] * e.z + vh[r][4 * i + 3] * e.w;
+                }
+            }
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < R; ++r)
+#pragma unroll
+        for (int c = 0; c < 8; ++c) {
+            float a = acc[r][c];
+            for (int sft = 16; sft; sft >>= 1) a += __shfl_xor_sync(0xffffffffu, a, sft);
+            if (lane == 0 && c < nc && row0 + r < rows) y[(size_t)(c0 + c) * ldy + row0 + r] = a;
+        }
+}
+
 extern "C" __global__ void __launch_bounds__(256) gemv_q4k(const u8* w, const float* x, float* y, int nb, int rows, int cols, int ldx, int ldy) {
     gemv16<12, 144, GR>(w, x, y, nb, rows, cols, ldx, ldy);
 }

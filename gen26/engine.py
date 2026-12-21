@@ -77,7 +77,7 @@ class Engine:
             self.draft = GpuDraft(draft_path)
             free, total = c.c_size_t(), c.c_size_t(); check(rt.cudaMemGetInfo(c.byref(free), c.byref(total)))
             kw.setdefault('raw_slots', 32); kw.setdefault('dec_slots', 2); kw.setdefault('max_cols', 64)
-            reserve = kw['raw_slots'] * 16e6 + 0.75e9          # ring + decode slots, glue buffers, KV cache, margin
+            reserve = kw['raw_slots'] * 16e6 + 0.55e9          # ring + decode slots, glue buffers, KV cache, margin (~60 MB left)
             kw.setdefault('resident_gb', max(0.0, (free.value - reserve) / 1e9))
             kw['pin_skip'] = ('output.weight',)
         self.gpu = GpuIQ2(self, **kw)

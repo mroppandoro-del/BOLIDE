@@ -120,6 +120,8 @@ The prompt is repetitive, so acceptance here is high. Pass cost (GPU streaming, 
 | Q&A ("Why is the sky blue?") | 0.568 | 4.877 | 7.40 | 8.59x |
 | **Geometric mean** | 0.557 | **4.297** | | **7.71x** |
 
+The table is the 4.297 run; with the residency change below the same command gives 4.333 (one more run: 4.310).
+
 How the geometric mean moved (same prompts, same draft model, depth 8; every run token-identical to stock; `results/bench_spec_*.json`):
 
 | Pipeline change | Geo mean t/s |
@@ -132,11 +134,12 @@ How the geometric mean moved (same prompts, same draft model, depth 8; every run
 | + GPU draft: the 3B draft runs from VRAM (31 ms per token instead of 108 ms on the CPU) | 3.439 |
 | + occupancy-capped IQ2 tiles (`wide5L`, two CTAs per SM) and 12 CPU threads* | 3.596 |
 | + fused K-quant kernels (`kfused`: Q2_K/Q4_K decoded from raw blocks in registers), norm squares staged in shared memory, CPU share 0.22 | 3.961 |
-| + **persistent Rust worker pool** for the CPU rows (`share_run`, 16 threads, 32-row chunks from an atomic counter), wide exact Q5_K output kernel, CPU share 0.27 | **4.297** |
+| + persistent Rust worker pool for the CPU rows (`share_run`, 16 threads, 32-row chunks from an atomic counter), wide exact Q5_K output kernel, CPU share 0.27 | 4.297 |
+| + 200 MB more 70B weights resident in VRAM (smaller safety margin; about 70 MB stays free) | **4.333** |
 
 \* Measured from the console log; its result file was overwritten by a later run.
 
-With the worker pool, depth 10 ties depth 8 (4.294; code 5.70 t/s, story 2.46), and following the last pass's acceptance (depth = accepted + 3, 5 to 12) gives 3.796. Policy sweeps on the GPU-draft pipeline (before `kfused`), geometric mean t/s: fixed depth 12 3.204; adaptive depth from the observed acceptance rate (max 16) 3.547; depth 12 with confidence stop p=0.3 3.401, p=0.5 3.313; trees depth 6 width 2 2.886 (story improves to 5.5 tokens per pass, the rest lose depth), depth 8 width 2 on the first 2 or 4 levels 3.095 and 3.220. A plain depth-8 chain stays best. Earlier sweeps (v2 pipeline), geometric mean t/s: depth 4 1.305, depth 8 1.644, depth 12 1.563, depth 16 1.309; confidence-adaptive depth p=0.5 1.609, p=0.7 1.620. Pre-drafting the next chain on the CPU during verification did not help (v3: 2.414 vs 2.405). One run each on one laptop; thermal variance applies.
+Pre-drafting the next chain on the GPU during verification (`--overlap`, a separate CUDA stream) hits on 1 to 2 of 5 passes for code, explanation and Q&A and never on the story, and slows verification by about 0.05 s: 4.373 against 4.310 in back-to-back runs, within run-to-run noise. With the worker pool, depth 10 ties depth 8 (4.294; code 5.70 t/s, story 2.46), and following the last pass's acceptance (depth = accepted + 3, 5 to 12) gives 3.796. Policy sweeps on the GPU-draft pipeline (before `kfused`), geometric mean t/s: fixed depth 12 3.204; adaptive depth from the observed acceptance rate (max 16) 3.547; depth 12 with confidence stop p=0.3 3.401, p=0.5 3.313; trees depth 6 width 2 2.886 (story improves to 5.5 tokens per pass, the rest lose depth), depth 8 width 2 on the first 2 or 4 levels 3.095 and 3.220. A plain depth-8 chain stays best. Earlier sweeps (v2 pipeline), geometric mean t/s: depth 4 1.305, depth 8 1.644, depth 12 1.563, depth 16 1.309; confidence-adaptive depth p=0.5 1.609, p=0.7 1.620. Pre-drafting the next chain on the CPU during verification did not help (v3: 2.414 vs 2.405). One run each on one laptop; thermal variance applies.
 
 ## New: v3 pipeline, a GPU-resident exact forward (`glue.cu`, `gpu_forward.py`)
 

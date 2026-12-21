@@ -9,40 +9,53 @@
  "threads": 12,
  "adaptive": false,
  "branch": null,
+ "follow": 0,
  "prompts": {
   "story": {
    "exact": true,
    "tokens_per_pass": 4.12,
+   "passes": 8,
+   "predraft_hits": 0,
+   "verify_s": 1.236,
    "mean_depth": 8.0,
-   "bolide_tps": 2.734,
+   "bolide_tps": 2.733,
    "stock_tps": 0.543,
    "speedup": 5.03
   },
   "code": {
    "exact": true,
    "tokens_per_pass": 7.2,
+   "passes": 5,
+   "predraft_hits": 0,
+   "verify_s": 1.212,
    "mean_depth": 8.0,
-   "bolide_tps": 4.774,
+   "bolide_tps": 4.838,
    "stock_tps": 0.558,
-   "speedup": 8.56
+   "speedup": 8.67
   },
   "explain": {
    "exact": true,
    "tokens_per_pass": 8.0,
+   "passes": 5,
+   "predraft_hits": 0,
+   "verify_s": 1.218,
    "mean_depth": 8.0,
-   "bolide_tps": 5.356,
+   "bolide_tps": 5.358,
    "stock_tps": 0.559,
    "speedup": 9.58
   },
   "qa": {
    "exact": true,
    "tokens_per_pass": 7.4,
+   "passes": 5,
+   "predraft_hits": 0,
+   "verify_s": 1.245,
    "mean_depth": 8.0,
-   "bolide_tps": 4.877,
+   "bolide_tps": 4.872,
    "stock_tps": 0.568,
-   "speedup": 8.59
+   "speedup": 8.58
   }
  },
- "geo_mean_tps": 4.297,
+ "geo_mean_tps": 4.31,
  "all_exact": true
 }

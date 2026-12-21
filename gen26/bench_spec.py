@@ -80,6 +80,7 @@ def spec_stage(gen, depth, width, gpu, min_p=0.0, overlap=False, glue=False, gpu
         pre = None
         succ, fail = 6.0, 1.0          # decayed acceptance counts (prior ~0.86) for --adaptive
         depths = []
+        hits, tver = 0, 0.0
         while len(out) < gen:
             seq = toks + out + [nxt]
             d_use = depth
@@ -88,7 +89,7 @@ def spec_stage(gen, depth, width, gpu, min_p=0.0, overlap=False, glue=False, gpu
             if FOLLOW and passes:     # follow the last pass: its accepted drafts + FOLLOW, within [5, depth]
                 d_use = max(5, min(depth, passes[-1] - 1 + FOLLOW))
             depths.append(d_use)
-            if pre is not None and pre[0] == seq: dt, dp = pre[1], pre[2]
+            if pre is not None and pre[0] == seq: dt, dp = pre[1], pre[2]; hits += 1
             else: dt, dp = draft.tree(seq, d_use, width, min_p, branch=BRANCH) if BRANCH else draft.tree(seq, d_use, width, min_p)
             tokens, parents = [nxt] + dt, [-1] + dp
             pre, worker, box = None, None, {}
@@ -97,7 +98,7 @@ def spec_stage(gen, depth, width, gpu, min_p=0.0, overlap=False, glue=False, gpu
                     lg2 = draft.sync(seq + chain); g = int(np.argmax(lg2)); s2 = seq + chain + [g]
                     box['v'] = (s2,) + tuple(draft.tree(s2, depth, width, min_p))
                 worker = threading.Thread(target=predraft); worker.start()
-            lg = eng.forward(tokens, parents)
+            tv0 = time.perf_counter(); lg = eng.forward(tokens, parents); tver += time.perf_counter() - tv0
             if worker is not None: worker.join(); pre = box.get('v')
             path, cur = [0], 0
             while True:
@@ -112,7 +113,7 @@ def spec_stage(gen, depth, width, gpu, min_p=0.0, overlap=False, glue=False, gpu
         wall = time.perf_counter() - t1
         produced = sum(passes)
         rm = ref_meta.get(name, {})
-        results[name] = dict(exact=out[:gen] == want[:gen], tokens_per_pass=round(produced / len(passes), 2), mean_depth=round(float(np.mean(depths)), 2),
+        results[name] = dict(exact=out[:gen] == want[:gen], tokens_per_pass=round(produced / len(passes), 2), passes=len(passes), predraft_hits=hits, verify_s=round(tver / len(passes), 3), mean_depth=round(float(np.mean(depths)), 2),
                              bolide_tps=round(produced / wall, 3), stock_tps=rm.get('stock_tps'),
                              speedup=round((produced / wall) / rm['stock_tps'], 2) if rm.get('stock_tps') else None)
         print(json.dumps(dict(prompt=name, **results[name])), flush=True)
