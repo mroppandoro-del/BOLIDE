@@ -39,6 +39,9 @@ def policy(draft, spec):
         M, k, sc = int(a[0]), int(a[1]), float(a[2])
         cost = lambda n: pass_time(n + 1) - pass_time(n)
         return lambda seq: draft.tree_adaptive(seq, M, cost, TOK_S * sc, k=k)
+    if kind == 'look':         # look:B:k:EXTRA:MINMATCH
+        B, k, X, mm = int(a[0]), int(a[1]), int(a[2]), int(a[3]) if len(a) > 3 else 2
+        return lambda seq: draft.tree_lookup(seq, B, X, k=k, min_match=mm)
     if kind == 'bestb':
         B, k, m = int(a[0]), int(a[1]), int(a[2])
         return lambda seq: draft.tree_best_batched(seq, B, k=k, m=m)

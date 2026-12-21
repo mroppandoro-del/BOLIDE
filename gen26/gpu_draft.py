@@ -247,6 +247,32 @@ class GpuDraft:
             if len(nodes) < max_nodes: push(self.sync(seq + paths[idx]), idx, -nv)
         return [t for t, _ in nodes], [p for _, p in nodes]
 
+    @staticmethod
+    def lookup(seq, max_len, min_match=2, max_match=8):
+        """Prompt lookup: the tokens that followed the most recent earlier occurrence of seq's longest suffix
+        (min_match..max_match tokens). Returns up to max_len tokens, or []."""
+        n = len(seq)
+        for m in range(min(max_match, n - 1), min_match - 1, -1):
+            suf = seq[n - m:]
+            for i in range(n - m - 1, -1, -1):
+                if seq[i:i + m] == suf:
+                    return seq[i + m:i + m + max_len]
+        return []
+
+    def tree_lookup(self, seq, budget, extra, k=3, min_match=2):
+        """Best-first tree of `budget` draft nodes, plus up to `extra` nodes from prompt lookup merged in as a
+        chain from the root (shared prefixes reuse existing nodes; new tokens become new nodes)."""
+        tokens, parents = self.tree_best(seq, budget, k=k)
+        cont = self.lookup(seq, extra, min_match)
+        cur, added = 0, 0
+        for t in cont:
+            kid = next((i + 1 for i, (tk, p) in enumerate(zip(tokens, parents)) if p == cur and tk == t), None)
+            if kid is None:
+                if added >= extra: break
+                tokens.append(t); parents.append(cur); kid = len(tokens); added += 1
+            cur = kid
+        return tokens, parents
+
     def tree_best_batched(self, seq, budget, k=3, m=3, temp=1.0):
         """Best-first tree grown m nodes per draft call: the m best candidates join the tree together and one
         batched draft call (tree attention: each node sees seq, its ancestors and itself) scores all of them.
