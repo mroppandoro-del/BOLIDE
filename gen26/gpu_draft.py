@@ -17,7 +17,7 @@ from wide_tools import ROOT
 
 F = c.c_float
 GR = 2   # rows per warp in draft.cu gemv (#define GR)
-KIND = {'Q4_K': ('gemv_q4k', 144), 'Q5_K': ('gemv_q5k', 176), 'Q6_K': ('gemv_q6k', 210)}
+KIND = {'Q8_0': ('gemv_q80', 34), 'Q4_K': ('gemv_q4k', 144), 'Q5_K': ('gemv_q5k', 176), 'Q6_K': ('gemv_q6k', 210)}
 
 
 class GpuDraft:
@@ -26,7 +26,8 @@ class GpuDraft:
         f = lambda k: r.fields[k].parts[r.fields[k].data[0]].tolist()[0]
         self.n_layer = f('llama.block_count'); self.n_embd = f('llama.embedding_length')
         self.n_head = f('llama.attention.head_count'); self.n_kv = f('llama.attention.head_count_kv')
-        self.ff = f('llama.feed_forward_length'); self.hd = self.n_embd // self.n_head
+        self.ff = f('llama.feed_forward_length')
+        self.hd = f('llama.attention.key_length') if 'llama.attention.key_length' in r.fields else self.n_embd // self.n_head
         self.eps = f('llama.attention.layer_norm_rms_epsilon'); self.base = f('llama.rope.freq_base')
         self.t = {t.name: (t.tensor_type.name, [int(s) for s in t.shape], np.asarray(t.data)) for t in r.tensors}
         self.rope_ff = np.ascontiguousarray(self.t['rope_freqs.weight'][2], np.float32) if 'rope_freqs.weight' in self.t else None
@@ -75,7 +76,8 @@ class GpuDraft:
         kind, shape, _ = self.t[name]
         fn, bs = KIND[kind]
         n, rows = shape
-        self.launch(fn, (-(-rows // (8 * GR)), -(-cols // 8), 1), 256, [self.w[name], x, y, I(n // 256), I(rows), I(cols), I(ldx), I(ldy)])
+        nblk = n // 32 if kind == 'Q8_0' else n // 256
+        self.launch(fn, (-(-rows // (8 * GR)), -(-cols // 8), 1), 256, [self.w[name], x, y, I(nblk), I(rows), I(cols), I(ldx), I(ldy)])
 
     def rope_table(self, p):
         """cos/sin table for position p with this model's own rope factors (not exact_ops' shared cache)."""
