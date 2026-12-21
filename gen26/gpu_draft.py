@@ -56,6 +56,8 @@ class GpuDraft:
         self.Q = dmalloc(m * E_ * 4); self.K = dmalloc(m * self.kvd * 4); self.V = dmalloc(m * self.kvd * 4)
         self.G = dmalloc(m * FF * 4); self.U = dmalloc(m * FF * 4); self.O = dmalloc(m * E_ * 4)
         self.hlog = pinned((self.nv,), np.float32)
+        self.head_rows = self.nv     # draft head: score only token ids < head_rows (the rest stay -inf)
+        self.hlogs = pinned((16, self.nv), np.float32)     # logits of every node in forward_nodes
         self.hX = pinned((m, E_), np.float32)
         self.hmeta = pinned((4 * m + 2 * m * ctx + 16,), np.int32); self.dmeta = dmalloc(self.hmeta[1].nbytes)
         self.hcs = pinned((m, self.hd), np.float32); self.dcs = dmalloc(m * self.hd * 4)
@@ -63,6 +65,7 @@ class GpuDraft:
         self.n_past = 0
         self.cache = []
         self.one = True
+        self.hlog[1][:] = -np.inf
 
     def f(self, name):
         if name not in self.fns: self.fns[name] = ptr(cu.cuModuleGetFunction, self.mod, name.encode())
@@ -74,10 +77,10 @@ class GpuDraft:
         g = grid if isinstance(grid, tuple) else (grid, 1, 1)
         check(cu.cuLaunchKernel(self.f(name), g[0], g[1], g[2], block, 1, 1, 0, self.st, prm, None), name)
 
-    def mm(self, name, x, y, cols, ldx, ldy):
+    def mm(self, name, x, y, cols, ldx, ldy, rows=None):
         kind, shape, _ = self.t[name]
         fn, bs = KIND[kind]
-        n, rows = shape
+        n, rows = shape[0], rows or shape[1]
         nblk = n // 32 if kind == 'Q8_0' else n // 256
         if cols == 1 and kind in ONE and self.one:     # single-column kernels: 4 rows per warp
             self.launch(fn + '_1', (-(-rows // (8 * ONE[kind])), 1, 1), 256, [self.w[name], x, y, I(nblk), I(rows), I(cols), I(ldx), I(ldy)])
@@ -102,21 +105,35 @@ class GpuDraft:
         """Append a chain of tokens at n_past; returns logits after the last one (mapped host view)."""
         cols = len(tokens); P0 = self.n_past
         assert cols <= self.max_cols and P0 + cols <= self.ctx
+        lg = self._run(tokens, list(range(P0, P0 + cols)), list(range(P0, P0 + cols)),
+                       [np.arange(P0 + i + 1, dtype=np.int32) for i in range(cols)], all_logits=False)
+        self.n_past = P0 + cols
+        return lg
+
+    def forward_nodes(self, tokens, pos, slots, attend):
+        """Tree nodes in one call: token i sits at rope position pos[i], writes KV slot slots[i] and attends to
+        the slots in attend[i] (its prefix, its ancestors and itself). Leaves n_past and the cache list alone.
+        Returns the logits of every node, shape (cols, n_vocab) (mapped host view)."""
+        assert len(tokens) <= self.max_cols and max(slots) < self.ctx
+        return self._run(tokens, pos, slots, [np.asarray(a, np.int32) for a in attend], all_logits=True)
+
+    def _run(self, tokens, pos, slots, attend, all_logits):
+        cols = len(tokens)
         gl, st, E_ = self.gl, self.st, self.n_embd
         meta = self.hmeta[1]
-        offs = np.zeros(cols + 1, np.int32); offs[1:] = np.cumsum(np.arange(P0 + 1, P0 + cols + 1))
-        flat = np.concatenate([np.arange(P0 + i + 1, dtype=np.int32) for i in range(cols)])
-        meta[:cols] = np.arange(P0, P0 + cols, dtype=np.int32)
+        offs = np.zeros(cols + 1, np.int32); offs[1:] = np.cumsum([len(a) for a in attend])
+        flat = np.concatenate(attend)
+        meta[:cols] = np.asarray(slots, np.int32)
         meta[cols:2 * cols + 1] = offs
         meta[2 * cols + 1:2 * cols + 1 + flat.size] = flat
         gl.copy(self.dmeta, self.hmeta[0], (2 * cols + 1 + flat.size) * 4, st)
         d_dst, d_offs, d_flat = (P(self.dmeta.value + 4 * o) for o in (0, cols, 2 * cols + 1))
-        for i in range(cols): self.hcs[1][i] = self.rope_table(P0 + i)
+        for i in range(cols): self.hcs[1][i] = self.rope_table(pos[i])
         gl.copy(self.dcs, self.hcs[0], cols * self.hd * 4, st)
         kind, _, emb = self.t['token_embd.weight']
         self.hX[1][:cols] = dequantize(emb[np.asarray(tokens)], GGMLQuantizationType[kind]).reshape(cols, E_)
         gl.copy(self.X, self.hX[0], cols * E_ * 4, st)
-        lpmax = -(-(P0 + cols) // 32) * 32
+        lpmax = -(-max(len(a) for a in attend) // 32) * 32
         scale = float(np.float32(1.0) / np.sqrt(np.float32(self.hd)))
         for l in range(self.n_layer):
             pre = f'blk.{l}.'
@@ -135,12 +152,16 @@ class GpuDraft:
             self.launch('swiglu_f32', -(-cols * self.ff // 256), 256, [self.G, self.U, self.H, I(cols * self.ff)])
             self.mm(pre + 'ffn_down.weight', self.H, self.O, cols, self.ff, E_)
             gl.add(self.X, self.O, cols * E_, st)
+        out = 'output.weight' if 'output.weight' in self.t else 'token_embd.weight'
+        if all_logits:
+            self.launch('rmsnorm_f32', cols, 256, [self.X, self.w['output_norm.weight'], self.H, I(E_), F(self.eps)])
+            self.mm(out, self.H, self.hlogs[0], cols, E_, self.nv)
+            check(rt.cudaStreamSynchronize(st))
+            return self.hlogs[1][:cols]
         last = P(self.X.value + (cols - 1) * E_ * 4)
         self.launch('rmsnorm_f32', 1, 256, [last, self.w['output_norm.weight'], self.H, I(E_), F(self.eps)])
-        out = 'output.weight' if 'output.weight' in self.t else 'token_embd.weight'
-        self.mm(out, self.H, self.hlog[0], 1, E_, self.nv)
+        self.mm(out, self.H, self.hlog[0], 1, E_, self.nv, rows=self.head_rows)
         check(rt.cudaStreamSynchronize(st))
-        self.n_past = P0 + cols
         return self.hlog[1]
 
     def sync(self, seq):
@@ -200,6 +221,34 @@ class GpuDraft:
             nv, _, s, par = heapq.heappop(heap)
             nodes.append((s, par)); idx = len(nodes); paths[idx] = paths[par] + [s]
             if len(nodes) < budget: push(self.sync(seq + paths[idx]), idx, -nv)
+        return [t for t, _ in nodes], [p for _, p in nodes]
+
+    def tree_best_batched(self, seq, budget, k=3, m=3, temp=1.0):
+        """Best-first tree grown m nodes per draft call: the m best candidates join the tree together and one
+        batched draft call (tree attention: each node sees seq, its ancestors and itself) scores all of them.
+        Nodes live in scratch KV slots after seq; the cache list is untouched."""
+        import heapq, itertools
+        tie = itertools.count()
+        L = len(seq)
+        def push(lg, par, P):
+            z = lg.astype(np.float64) / temp; z = np.exp(z - z.max()); z /= z.sum()
+            t = int(np.argmax(lg))
+            top = np.argpartition(-z, k)[:k]
+            for s in [t] + [int(s) for s in top[np.argsort(-z[top], kind='stable')] if int(s) != t][:k - 1]:
+                heapq.heappush(heap, (-P * z[s], next(tie), s, par))
+        heap, nodes, path, val = [], [], {0: []}, {0: 1.0}
+        push(self.sync(seq), 0, 1.0)
+        base = np.arange(L, dtype=np.int32)
+        while len(nodes) < budget and heap:
+            batch = []
+            while heap and len(batch) < m and len(nodes) < budget:
+                nv, _, s, par = heapq.heappop(heap)
+                nodes.append((s, par)); idx = len(nodes)
+                path[idx] = path[par] + [L + idx - 1]; val[idx] = -nv; batch.append(idx)
+            if len(nodes) >= budget: break
+            lg = self.forward_nodes([nodes[i - 1][0] for i in batch], [L - 1 + len(path[i]) for i in batch],
+                                    [L + i - 1 for i in batch], [np.concatenate([base, path[i]]) for i in batch])
+            for j, i in enumerate(batch): push(lg[j], i, val[i])
         return [t for t, _ in nodes], [p for _, p in nodes]
 
     def tree(self, seq, depth, width, min_p=0.0, min_depth=2, branch=None, branch_p=0.0, max_sib=3):

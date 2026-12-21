@@ -66,16 +66,29 @@ def random_q8(cols, n, seed, extremes=True):
     return q
 
 
+AS, QO = 320, 32      # act block stride and qs offset (wide.rs AS / QO): 32-byte aligned qs loads
+
+
+def aligned_act(nb, cols):
+    """Zeroed uint8 array [nb][cols][AS] whose data starts on a 64-byte boundary."""
+    raw = np.zeros(nb * cols * AS + 64, np.uint8)
+    off = (-raw.ctypes.data) % 64
+    return raw[off:off + nb * cols * AS].reshape(nb, cols, AS)
+
+
 class Prepared:
     """Block-major biased activations plus the CSR list of -128 positions."""
     def __init__(self, q):
         cols, nb, _ = q.shape
         self.cols, self.nb = cols, nb
-        a = np.array(q.transpose(1, 0, 2), order='C', copy=True)  # [b][col][292], never a view of q
-        qs = a[:, :, 4:260].view(np.int8)
+        a = aligned_act(nb, cols)                                    # [b][col][AS], 64-byte aligned
+        a[:, :, 0:4] = q.transpose(1, 0, 2)[:, :, 0:4]
+        a[:, :, QO:QO + 256] = q.transpose(1, 0, 2)[:, :, 4:260]
+        a[:, :, QO + 256:QO + 288] = q.transpose(1, 0, 2)[:, :, 260:292]
+        qs = a[:, :, QO:QO + 256].view(np.int8)
         if qs.min() > -128:                       # GGML's q8_K never emits -128; skip the scan
             self.fixoff = np.zeros(nb * cols + 1, np.uint32); self.fixpos = np.zeros(1, np.uint16)
-            a[:, :, 4:260] ^= 0x80; self.act = a
+            a[:, :, QO:QO + 256] ^= 0x80; self.act = a
             return
         hit = qs == -128
         counts = hit.sum(-1).reshape(-1)
@@ -84,7 +97,7 @@ class Prepared:
         self.fixpos = np.nonzero(hit.reshape(nb * cols, 256))[1].astype(np.uint16)
         if self.fixpos.size == 0:
             self.fixpos = np.zeros(1, np.uint16)
-        a[:, :, 4:260] ^= 0x80
+        a[:, :, QO:QO + 256] ^= 0x80
         self.act = a
 
     def run(self, lib, w, y, lo, hi, ld, variant=None):

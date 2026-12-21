@@ -16,7 +16,7 @@ import exact_ops as E
 from glue import Glue
 from gpu_exec import BLOCK, pinned_copy, mk_event
 from gpu_wide import check, rt, dmalloc, P, S, I
-from wide_tools import Prepared
+from wide_tools import Prepared, AS
 
 
 class ShareTask(c.Structure):
@@ -60,8 +60,8 @@ class GpuForward:
         w = e.norm_w('output_norm.weight'); self.norms['output_norm.weight'] = d = dmalloc(w.nbytes)
         check(rt.cudaMemcpy(d, P(w.ctypes.data), S(w.nbytes), 1))
         self.hq8 = pinned((m, FF // 256, 292), np.uint8)
-        self.hact = pinned((m, FF // 256, 292), np.uint8)    # CPU-kernel activations (mapped host copy)
-        self.dact = dmalloc(m * (FF // 256) * 292)               # written by q8_rows in VRAM, then one coalesced copy
+        self.hact = pinned((m, FF // 256, AS), np.uint8)    # CPU-kernel activations (mapped host copy)
+        self.dact = dmalloc(m * (FF // 256) * AS)               # written by q8_rows in VRAM, then one coalesced copy
         self.fixoff = np.zeros(m * (FF // 256) + 1, np.uint32); self.fixpos = np.zeros(1, np.uint16)   # q8_K never emits -128
         self.hy = {}           # pinned CPU-share outputs per matmul slot
         for s in ('q', 'k', 'v', 'o', 'gate', 'up', 'down'):
@@ -88,7 +88,7 @@ class GpuForward:
         st = g.comp_s
         if any(crs):
             nb = n_in // 256
-            self.gl.copy(self.hact[0], self.dact, cols * nb * 292, st)
+            self.gl.copy(self.hact[0], self.dact, cols * nb * AS, st)
             check(rt.cudaEventRecord(self.eq, st))
         for name, s, cr in zip(names, slots, crs):
             w = e.t[name][2]; rows, rb = w.shape

@@ -22,6 +22,11 @@
 include!("../gen25/tile.rs");
 
 const MAXR: usize = 4;
+/// Activation block stride and qs offset in `act` (block-major [b][col][AS]): f32 d at 0, the 256 biased qs
+/// bytes at QO, int16 bsums at QO+256. AS and QO are multiples of 32, so every 32-byte qs load is aligned
+/// (the 292-byte q8_K layout put most of them across cache lines).
+pub const AS: usize = 320;
+pub const QO: usize = 32;
 
 #[repr(C, align(32))]
 struct Decoded {
@@ -79,7 +84,7 @@ unsafe fn tile<const R: usize, const C: usize>(
         let w: [__m256i; R] = std::array::from_fn(|r| d.w[r][j]);
         let k: [__m256i; R] = std::array::from_fn(|r| d.k[r][j]);
         for cc in 0..C {
-            let a = _mm256_loadu_si256(ab.add((c0 + cc) * 292 + 4 + 32 * j).cast());
+            let a = _mm256_loadu_si256(ab.add((c0 + cc) * AS + QO + 32 * j).cast());
             for r in 0..R {
                 let v = _mm256_maddubs_epi16(a, w[r]);
                 s[r][cc] = _mm256_add_epi32(s[r][cc], _mm256_madd_epi16(v, k[r]));
@@ -93,7 +98,7 @@ unsafe fn tile<const R: usize, const C: usize>(
         let mut sc = [_mm256_setzero_si256(); MAXR];
         for r in 0..R { sc[r] = s[r][cc]; }
         if lo < hi { fixup::<R>(d, &mut sc, fixpos, lo, hi); }
-        let dy = (ab.add(col * 292) as *const f32).read_unaligned();
+        let dy = (ab.add(col * AS) as *const f32).read_unaligned();
         for r in 0..R {
             let v = _mm256_sub_epi32(sc[r], d.corr[r]);
             let pa = acc.add(r * cols + col);
@@ -119,7 +124,7 @@ unsafe fn wide<const R: usize, const C: usize>(
         for i in 0..R * cols { *acc.add(i) = _mm256_setzero_ps(); }
         for b in 0..nb {
             decode::<R>(&mut d, p, nb, &ids, b);
-            let ab = act.add(b * cols * 292);
+            let ab = act.add(b * cols * AS);
             let mut c = 0;
             while c + C <= cols {
                 tile::<R, C>(&d, ab, c, cols, b, fixoff, fixpos, acc);
@@ -141,7 +146,7 @@ unsafe fn wide<const R: usize, const C: usize>(
 
 /// n: input width (multiple of 256). rows: output rows in this call.
 /// p: IQ2_XXS rows (66 bytes per 256 weights), row-major.
-/// act: biased q8_K activations, block-major: act[b][col][292], qs bytes XOR 0x80.
+/// act: biased q8_K activations, block-major: act[b][col][AS], qs bytes XOR 0x80 at offset QO.
 /// fixoff/fixpos: CSR list of positions (0..255) where the original qs == -128,
 ///   indexed by b*cols+col (fixoff has nb*cols+1 entries).
 /// y: output, y[row + col*ld].
@@ -268,7 +273,7 @@ unsafe fn wide_nib<const R: usize, const C: usize>(
         for i in 0..R * cols { *acc.add(i) = _mm256_setzero_ps(); }
         for b in 0..nb {
             decode_nib::<R>(&mut d, p, nb, &ids, b);
-            let ab = act.add(b * cols * 292);
+            let ab = act.add(b * cols * AS);
             let mut c = 0;
             while c + C <= cols { tile::<R, C>(&d, ab, c, cols, b, fixoff, fixpos, acc); c += C; }
             while c < cols { tile::<R, 1>(&d, ab, c, cols, b, fixoff, fixpos, acc); c += 1; }

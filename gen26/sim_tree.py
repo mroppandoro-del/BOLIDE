@@ -16,7 +16,8 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / 'gen23'), str(HERE.parent / '.deps')]
 PROMPTS = ('story', 'code', 'explain', 'qa')
 # measured verify pass time (s) vs tree nodes incl. root: 1B Q4_K_M layout, cpu_frac 0.27, 16 share threads
-PASS = {1: 1.12, 5: 1.10, 9: 1.139, 10: 1.154, 11: 1.274, 12: 1.286, 13: 1.414, 17: 2.85, 25: 3.02}
+# (9, 10, 13: aligned act layout; the others from the run before it)
+PASS = {1: 1.12, 5: 1.10, 9: 1.137, 10: 1.153, 11: 1.274, 12: 1.286, 13: 1.388, 17: 2.85, 25: 3.02}
 
 
 def pass_time(n):
@@ -33,6 +34,9 @@ def policy(draft, spec):
     if kind == 'best':
         B, k = int(a[0]), int(a[1]); t = float(a[2]) if len(a) > 2 else 1.0
         return lambda seq: draft.tree_best(seq, B, k=k, temp=t)
+    if kind == 'bestb':
+        B, k, m = int(a[0]), int(a[1]), int(a[2])
+        return lambda seq: draft.tree_best_batched(seq, B, k=k, m=m)
     raise ValueError(spec)
 
 
@@ -58,10 +62,15 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('--gen', type=int, default=128)
     ap.add_argument('--draft', default=str(Path.home() / 'Downloads/draft1b/Llama-3.2-1B-Instruct-Q4_K_M.gguf'))
+    ap.add_argument('--head', type=int, default=0, help='draft head scores only token ids below this')
+    ap.add_argument('--flat', type=int, default=0, help='what-if: passes up to this many nodes cost the same as 9 nodes')
     ap.add_argument('policies', nargs='+')
     a = ap.parse_args()
+    if a.flat:
+        for n in range(9, a.flat + 1): PASS[n] = PASS[9]
     from gpu_draft import GpuDraft
     draft = GpuDraft(a.draft)
+    if a.head: draft.head_rows = a.head
     tag = '' if a.gen == 32 else str(a.gen)
     refs = {}
     for n in PROMPTS:
@@ -80,4 +89,4 @@ if __name__ == '__main__':
         geo = float(np.exp(np.mean([np.log(v['model_tps']) for v in per.values()])))
         rows.append(dict(policy=spec, model_geo_tps=round(geo, 3), prompts=per))
         print(json.dumps(rows[-1]), flush=True)
-    (HERE / f'results/sim_tree{tag}.json').write_text(json.dumps(rows, indent=1))
+    (HERE / f'results/sim_tree{tag}{f"_flat{a.flat}" if a.flat else ""}{f"_head{a.head}" if a.head else ""}.json').write_text(json.dumps(rows, indent=1))

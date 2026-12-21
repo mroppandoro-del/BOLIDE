@@ -1,0 +1,70 @@
+[
+ {
+  "policy": "chain:8",
+  "model_geo_tps": 3.966,
+  "prompts": {
+   "story": {
+    "tok_per_pass": 4.27,
+    "passes": 30,
+    "mean_nodes": 9.0,
+    "draft_s": 0.087,
+    "model_tps": 3.487
+   },
+   "code": {
+    "tok_per_pass": 5.33,
+    "passes": 24,
+    "mean_nodes": 9.0,
+    "draft_s": 0.088,
+    "model_tps": 4.355
+   },
+   "explain": {
+    "tok_per_pass": 5.33,
+    "passes": 24,
+    "mean_nodes": 9.0,
+    "draft_s": 0.085,
+    "model_tps": 4.364
+   },
+   "qa": {
+    "tok_per_pass": 4.57,
+    "passes": 28,
+    "mean_nodes": 9.0,
+    "draft_s": 0.087,
+    "model_tps": 3.734
+   }
+  }
+ },
+ {
+  "policy": "best:9:3",
+  "model_geo_tps": 4.06,
+  "prompts": {
+   "story": {
+    "tok_per_pass": 4.74,
+    "passes": 27,
+    "mean_nodes": 10.0,
+    "draft_s": 0.13,
+    "model_tps": 3.695
+   },
+   "code": {
+    "tok_per_pass": 5.82,
+    "passes": 22,
+    "mean_nodes": 10.0,
+    "draft_s": 0.12,
+    "model_tps": 4.571
+   },
+   "explain": {
+    "tok_per_pass": 5.33,
+    "passes": 24,
+    "mean_nodes": 10.0,
+    "draft_s": 0.124,
+    "model_tps": 4.177
+   },
+   "qa": {
+    "tok_per_pass": 4.92,
+    "passes": 26,
+    "mean_nodes": 10.0,
+    "draft_s": 0.126,
+    "model_tps": 3.85
+   }
+  }
+ }
+]

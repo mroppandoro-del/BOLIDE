@@ -49,7 +49,7 @@ __device__ __forceinline__ float g_expf(float x) {
 extern "C" __global__ void q8_rows(const float* __restrict__ X, const float* __restrict__ W, int mode, float eps, int n,
                                    float* __restrict__ H, u8* __restrict__ q8, int* __restrict__ xa,
                                    float* __restrict__ xd, int* __restrict__ xb, u8* __restrict__ act) {
-    // act (optional, mapped host memory): the CPU kernel's layout, block-major act[b][col][292] with qs ^ 0x80
+    // act (optional, mapped host memory): the CPU kernel's layout, block-major act[b][col][320] with qs ^ 0x80 at offset 32
     const int col = blockIdx.x, tid = threadIdx.x;
     const float* x = X + (size_t)col * n;
     float* h = H + (size_t)col * n;
@@ -112,14 +112,14 @@ extern "C" __global__ void q8_rows(const float* __restrict__ X, const float* __r
         }
         __syncwarp();
         for (int t = 0; t < 8; ++t) qb[4 + lane * 8 + t] = (u8)s_qs[warp][lane * 8 + t];
-        u8* ab = act ? act + ((size_t)b * gridDim.x + col) * 292 : (u8*)0;
-        if (ab) for (int t = 0; t < 8; ++t) ab[4 + lane * 8 + t] = (u8)s_qs[warp][lane * 8 + t] ^ 0x80;
+        u8* ab = act ? act + ((size_t)b * gridDim.x + col) * 320 : (u8*)0;   // wide.rs AS = 320, QO = 32
+        if (ab) for (int t = 0; t < 8; ++t) ab[32 + lane * 8 + t] = (u8)s_qs[warp][lane * 8 + t] ^ 0x80;
         if (lane < 16) {
             int s = 0;
             for (int i = 0; i < 16; ++i) s += s_qs[warp][lane * 16 + i];
             short s16 = (short)s;
             qb[260 + 2 * lane] = (u8)(s16 & 0xff); qb[261 + 2 * lane] = (u8)((s16 >> 8) & 0xff);
-            if (ab) { ab[260 + 2 * lane] = (u8)(s16 & 0xff); ab[261 + 2 * lane] = (u8)((s16 >> 8) & 0xff); }
+            if (ab) { ab[288 + 2 * lane] = (u8)(s16 & 0xff); ab[289 + 2 * lane] = (u8)((s16 >> 8) & 0xff); }
             xb[((size_t)col * nb + b) * 16 + lane] = s;
         }
         if (lane == 0) {
