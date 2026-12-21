@@ -335,36 +335,49 @@ extern "C" __global__ void swiglu_f32(const float* __restrict__ G, const float* 
     if (i < n) { float g = G[i]; H[i] = g / (1.0f + expf(-g)) * U[i]; }
 }
 
-// Q8_0 (34-byte blocks of 32: f16 d, 32 x int8): one warp per GR rows, lane i takes 32-value blocks i, i+32, ...
+// Q8_0 (34-byte blocks of 32: f16 d, 32 x int8): GR rows per warp; 4 lanes per block (8 values each, 2-byte loads),
+// so a warp covers 8 consecutive blocks per step and the activation loads stay contiguous.
 extern "C" __global__ void __launch_bounds__(256) gemv_q80(const u8* w, const float* x, float* y, int nb, int rows, int cols, int ldx, int ldy) {
-    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, blk = lane >> 2, sub = lane & 3;
     const int row0 = (blockIdx.x * 8 + warp) * GR;
     const int c0 = blockIdx.y * 8;
     if (row0 >= rows) return;
     const int nc = min(8, cols - c0), nb32 = nb;   // nb = 32-value blocks per row
     float acc[GR][8];
-    for (int r = 0; r < GR; ++r) for (int c = 0; c < 8; ++c) acc[r][c] = 0.f;
-    for (int i = lane; i < nb32; i += 32) {
-        float v[GR][32];
+#pragma unroll
+    for (int r = 0; r < GR; ++r)
+#pragma unroll
+        for (int c = 0; c < 8; ++c) acc[r][c] = 0.f;
+    for (int i = blk; i < nb32; i += 8) {
+        float v[GR][8];
+#pragma unroll
         for (int r = 0; r < GR; ++r) {
             const u8* b = w + ((size_t)min(row0 + r, rows - 1) * nb32 + i) * 34;
             const float d = h2f(ld16(b));
-            const signed char* q = (const signed char*)(b + 2);
-            for (int t = 0; t < 32; ++t) v[r][t] = d * (float)q[t];
+            const u16* q = (const u16*)(b + 2 + 8 * sub);
+#pragma unroll
+            for (int t = 0; t < 4; ++t) {
+                u16 qq = q[t];
+                v[r][2 * t] = d * (float)(signed char)(qq & 0xFF); v[r][2 * t + 1] = d * (float)(signed char)(qq >> 8);
+            }
         }
-        for (int c = 0; c < nc; ++c) {
-            const float4* xp = (const float4*)(x + (size_t)(c0 + c) * ldx + i * 32);
-            for (int l = 0; l < 8; ++l) {
-                float4 a = xp[l];
+#pragma unroll
+        for (int c = 0; c < 8; ++c) {
+            if (c < nc) {
+                const float4* xp = (const float4*)(x + (size_t)(c0 + c) * ldx + i * 32 + 8 * sub);
+                float4 a0 = xp[0], a1 = xp[1];
+#pragma unroll
                 for (int r = 0; r < GR; ++r)
-                    acc[r][c] += v[r][4 * l] * a.x + v[r][4 * l + 1] * a.y + v[r][4 * l + 2] * a.z + v[r][4 * l + 3] * a.w;
+                    acc[r][c] += v[r][0] * a0.x + v[r][1] * a0.y + v[r][2] * a0.z + v[r][3] * a0.w + v[r][4] * a1.x + v[r][5] * a1.y + v[r][6] * a1.z + v[r][7] * a1.w;
             }
         }
     }
+#pragma unroll
     for (int r = 0; r < GR; ++r)
+#pragma unroll
         for (int c = 0; c < 8; ++c) {
             float a = acc[r][c];
-            for (int s = 16; s; s >>= 1) a += __shfl_xor_sync(0xffffffffu, a, s);
+            for (int sft = 16; sft; sft >>= 1) a += __shfl_xor_sync(0xffffffffu, a, sft);
             if (lane == 0 && c < nc && row0 + r < rows) y[(size_t)(c0 + c) * ldy + row0 + r] = a;
         }
 }
