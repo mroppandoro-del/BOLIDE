@@ -5,7 +5,7 @@
  "overlap": false,
  "glue": true,
  "gpu_draft": true,
- "cpu_frac": 0.22,
+ "cpu_frac": 0.27,
  "threads": 12,
  "adaptive": false,
  "branch": null,
@@ -14,35 +14,35 @@
    "exact": true,
    "tokens_per_pass": 4.12,
    "mean_depth": 8.0,
-   "bolide_tps": 2.537,
+   "bolide_tps": 2.734,
    "stock_tps": 0.543,
-   "speedup": 4.67
+   "speedup": 5.03
   },
   "code": {
    "exact": true,
    "tokens_per_pass": 7.2,
    "mean_depth": 8.0,
-   "bolide_tps": 4.41,
+   "bolide_tps": 4.774,
    "stock_tps": 0.558,
-   "speedup": 7.9
+   "speedup": 8.56
   },
   "explain": {
    "exact": true,
    "tokens_per_pass": 8.0,
    "mean_depth": 8.0,
-   "bolide_tps": 4.927,
+   "bolide_tps": 5.356,
    "stock_tps": 0.559,
-   "speedup": 8.81
+   "speedup": 9.58
   },
   "qa": {
    "exact": true,
    "tokens_per_pass": 7.4,
    "mean_depth": 8.0,
-   "bolide_tps": 4.467,
+   "bolide_tps": 4.877,
    "stock_tps": 0.568,
-   "speedup": 7.86
+   "speedup": 8.59
   }
  },
- "geo_mean_tps": 3.961,
+ "geo_mean_tps": 4.297,
  "all_exact": true
 }

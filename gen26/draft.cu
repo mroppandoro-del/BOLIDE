@@ -169,11 +169,77 @@ __device__ void gemv(const u8* __restrict__ w, const float* __restrict__ x, floa
 #ifndef GR
 #define GR 2
 #endif
+
+// 16 values per lane, half a warp per block: lane h (0..15) of a block reads qs bytes [8h, 8h+8): pair c = h/4,
+// byte offset o = 8*(h%4); low nibbles are values 64c + o + i (group 2c), high nibbles 64c + 32 + o + i (group 2c+1).
+template <int T> __device__ __forceinline__ void deq16(const u8* b, int h, float* lo, float* hi) {
+    const int c = h >> 2, o = (h & 3) * 8;
+    unsigned dd = *(const unsigned*)b;
+    float d = h2f((u16)dd), dmin = h2f((u16)(dd >> 16));
+    int s0, m0, s1, m1; scales12(b, 2 * c, s0, m0); scales12(b, 2 * c + 1, s1, m1);
+    float d0 = d * s0, n0 = dmin * m0, d1 = d * s1, n1 = dmin * m1;
+    uint2 q = *(const uint2*)(b + (T == 12 ? 16 : 48) + 32 * c + o);
+    unsigned hb0 = 0, hb1 = 0;
+    if (T == 13) { uint2 hh = *(const uint2*)(b + 16 + o); hb0 = hh.x; hb1 = hh.y; }
+#pragma unroll
+    for (int k = 0; k < 4; ++k) {
+        unsigned b0 = (q.x >> (8 * k)) & 0xFF, b1 = (q.y >> (8 * k)) & 0xFF;
+        unsigned h0 = (hb0 >> (8 * k)) & 0xFF, h1 = (hb1 >> (8 * k)) & 0xFF;
+        int l0 = b0 & 0xF, l1 = b1 & 0xF, u0 = b0 >> 4, u1 = b1 >> 4;
+        if (T == 13) { l0 |= ((h0 >> (2 * c)) & 1) << 4; l1 |= ((h1 >> (2 * c)) & 1) << 4;
+                       u0 |= ((h0 >> (2 * c + 1)) & 1) << 4; u1 |= ((h1 >> (2 * c + 1)) & 1) << 4; }
+        lo[k] = d0 * (float)l0 - n0; lo[4 + k] = d0 * (float)l1 - n0;
+        hi[k] = d1 * (float)u0 - n1; hi[4 + k] = d1 * (float)u1 - n1;
+    }
+}
+
+template <int T, int BS, int R>
+__device__ void gemv16(const u8* __restrict__ w, const float* __restrict__ x, float* __restrict__ y, int nb, int rows,
+                       int cols, int ldx, int ldy) {
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, half = lane >> 4, h = lane & 15;
+    const int row0 = (blockIdx.x * 8 + warp) * R;
+    const int c0 = blockIdx.y * 8;
+    if (row0 >= rows) return;
+    const int nc = min(8, cols - c0);
+    float acc[R][8];
+#pragma unroll
+    for (int r = 0; r < R; ++r)
+#pragma unroll
+        for (int c = 0; c < 8; ++c) acc[r][c] = 0.f;
+    const size_t rb = (size_t)nb * BS;
+    const int cc = h >> 2, o = (h & 3) * 8;
+    for (int b = half; b < nb; b += 2) {
+        float vl[R][8], vh[R][8];
+#pragma unroll
+        for (int r = 0; r < R; ++r) deq16<T>(w + (size_t)min(row0 + r, rows - 1) * rb + (size_t)b * BS, h, vl[r], vh[r]);
+#pragma unroll
+        for (int c = 0; c < 8; ++c) {
+            if (c < nc) {
+                const float* xb = x + (size_t)(c0 + c) * ldx + b * 256 + 64 * cc + o;
+                const float4* pl = (const float4*)xb; const float4* ph = (const float4*)(xb + 32);
+                float4 a0 = pl[0], a1 = pl[1], e0 = ph[0], e1 = ph[1];
+#pragma unroll
+                for (int r = 0; r < R; ++r)
+                    acc[r][c] += vl[r][0] * a0.x + vl[r][1] * a0.y + vl[r][2] * a0.z + vl[r][3] * a0.w + vl[r][4] * a1.x + vl[r][5] * a1.y + vl[r][6] * a1.z + vl[r][7] * a1.w
+                               + vh[r][0] * e0.x + vh[r][1] * e0.y + vh[r][2] * e0.z + vh[r][3] * e0.w + vh[r][4] * e1.x + vh[r][5] * e1.y + vh[r][6] * e1.z + vh[r][7] * e1.w;
+            }
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < R; ++r)
+#pragma unroll
+        for (int c = 0; c < 8; ++c) {
+            float a = acc[r][c];
+            for (int sft = 16; sft; sft >>= 1) a += __shfl_xor_sync(0xffffffffu, a, sft);
+            if (lane == 0 && c < nc && row0 + r < rows) y[(size_t)(c0 + c) * ldy + row0 + r] = a;
+        }
+}
+
 extern "C" __global__ void __launch_bounds__(256) gemv_q4k(const u8* w, const float* x, float* y, int nb, int rows, int cols, int ldx, int ldy) {
-    gemv<12, 144, GR>(w, x, y, nb, rows, cols, ldx, ldy);
+    gemv16<12, 144, GR>(w, x, y, nb, rows, cols, ldx, ldy);
 }
 extern "C" __global__ void __launch_bounds__(256) gemv_q5k(const u8* w, const float* x, float* y, int nb, int rows, int cols, int ldx, int ldy) {
-    gemv<13, 176, GR>(w, x, y, nb, rows, cols, ldx, ldy);
+    gemv16<13, 176, GR>(w, x, y, nb, rows, cols, ldx, ldy);
 }
 extern "C" __global__ void __launch_bounds__(256) gemv_q6k(const u8* w, const float* x, float* y, int nb, int rows, int cols, int ldx, int ldy) {
     gemv<14, 210, GR>(w, x, y, nb, rows, cols, ldx, ldy);

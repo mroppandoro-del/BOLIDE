@@ -19,6 +19,11 @@ from gpu_wide import check, rt, dmalloc, P, S, I
 from wide_tools import Prepared
 
 
+class ShareTask(c.Structure):
+    _fields_ = [('n', c.c_size_t), ('rows', c.c_size_t), ('p', c.c_void_p), ('row_bytes', c.c_size_t), ('y', c.c_void_p),
+                ('ld', c.c_size_t), ('kind', c.c_int)]
+
+
 def pinned(shape, dtype):
     """Mapped page-locked host array: (device pointer, numpy view of the given dtype). GPU kernels read and
     write it directly over PCIe, so small transfers never wait behind the bulk weight copies."""
@@ -65,6 +70,10 @@ class GpuForward:
         self.hcs = pinned((m, e.hd), np.float32); self.dcs = dmalloc(m * e.hd * 4)
         self.hX = pinned((m, F), np.float32); self.hH = pinned((m, F), np.float32)
         self.eq = mk_event()
+        self.share_threads = 16          # persistent Rust workers incl. hyperthreads (fixed at first use)
+        eng.lib.share_run.argtypes = [c.c_void_p, c.c_size_t, c.c_size_t, c.c_void_p, c.c_void_p, c.c_size_t, c.c_void_p,
+                                      c.c_void_p, c.c_int, c.c_size_t]
+        eng.lib.share_run.restype = None
         self.prof = {}
 
     # ---- one group of matmuls on the same quantized input ----------------------------------
@@ -105,14 +114,12 @@ class GpuForward:
             t2 = T(); self.prof['wait_q8'] = self.prof.get('wait_q8', 0) + t2 - t1
             nb = n_in // 256
             prep = Prepared(self.hq8[1].reshape(-1)[:cols * nb * 292].reshape(cols, nb, 292))
-            futs = []
-            for name, s, cr in zip(names, slots, crs):
-                if not cr: continue
-                w = e.t[name][2]
-                y = self.hy[s][1].reshape(-1)[:cols * cr].reshape(cols, cr)
-                step = -(-cr // e.threads); step = -(-step // 4) * 4
-                futs += [e.pool.submit(prep.run, e.lib, w, y, lo, min(cr, lo + step), cr) for lo in range(0, cr, step)]
-            for f in futs: f.result()
+            tasks = [ShareTask(n_in, cr, e.t[name][2].ctypes.data, e.t[name][2].shape[1], self.hy[s][1].ctypes.data, cr, 0)
+                     for name, s, cr in zip(names, slots, crs) if cr]
+            arr = (ShareTask * len(tasks))(*tasks)
+            # one call: Rust persistent pool, 32-row chunks from an atomic counter (wide.rs share_run)
+            e.lib.share_run(arr, len(tasks), 32, prep.act.ctypes.data, None, cols, prep.fixoff.ctypes.data,
+                            prep.fixpos.ctypes.data, 0, self.share_threads)
             t3 = T(); self.prof['cpu_share'] = self.prof.get('cpu_share', 0) + t3 - t2
             key = slots[0]; self.prof['c_' + key] = self.prof.get('c_' + key, 0) + t3 - t2; self.prof['w_' + key] = self.prof.get('w_' + key, 0) + t2 - t1
             for name, s, cr in zip(names, slots, crs):
@@ -175,10 +182,22 @@ class GpuForward:
             self.group(('down',), [pre + 'ffn_down.weight'], cols, FF)
             gl.add(self.dX, self.Y['down'], nX, st)
         gl.q8_rows(self.dX, self.norms['output_norm.weight'], 1, e.eps, F, cols, self.dH, self.dq8, g.xa, g.xd, g.xb, st)
-        gl.copy(self.hH[0], self.dH, cols * F * 4, st)
+        # output projection on the CPU: the GPU's q8_K of the normed state (identical to e.q8 of it) comes down
+        # through mapped memory; wide exact Q5_K kernel (wide.rs q5k_rows) on the persistent pool
+        nbo = F // 256
+        gl.copy(self.hq8[0], self.dq8, cols * nbo * 292, st)
         t0 = T(); check(rt.cudaStreamSynchronize(st)); self.prof['tail_wait'] = self.prof.get('tail_wait', 0) + T() - t0
-        h = np.array(self.hH[1][:cols])
-        return e.mm('output.weight', h)
+        t0 = T()
+        kind, (n_o, rows_o), wo = e.t['output.weight']
+        logits = np.empty((cols, rows_o), np.float32)
+        if kind == 'Q5_K':
+            task = (ShareTask * 1)(ShareTask(n_o, rows_o, wo.ctypes.data, wo.shape[1], logits.ctypes.data, rows_o, 2))
+            e.lib.share_run(task, 1, 256, None, self.hq8[1].ctypes.data, cols, None, None, 0, self.share_threads)
+        else:
+            gl.copy(self.hH[0], self.dH, cols * F * 4, st); check(rt.cudaStreamSynchronize(st))
+            logits = e.mm('output.weight', np.array(self.hH[1][:cols]))
+        self.prof['output'] = self.prof.get('output', 0) + T() - t0
+        return logits
 
     def commit(self, batch_indices):
         e = self.e

@@ -295,4 +295,178 @@ pub unsafe extern "C" fn wide_nib_rows_v(
     }
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Wide exact Q5_K x Q8_K (the 70B output projection on the CPU). Each row block is decoded once and reused
+// for every column. Arithmetic per column equals ggml_vec_dot_q5_K_q8_K (AVX2), as kwide_q5k in kquant.cu
+// (verified bit-exact): int lane k = sum_g scale_g * dot(q[g][4k..4k+3], a[g][4k..4k+3]);
+// acc = fma(y.d*d, lane, acc); summs += (-y.d*dmin) * (float)(sum of 4 min products); hsum8(acc) + summs.
+#[inline(always)]
+unsafe fn q5k_scale_min(j: usize, s: *const u8) -> (i32, i32) {
+    if j < 4 { ((*s.add(j) & 63) as i32, (*s.add(j + 4) & 63) as i32) }
+    else {
+        (((*s.add(j + 4) & 0xF) | ((*s.add(j - 4) >> 6) << 4)) as i32,
+         ((*s.add(j + 4) >> 4) | ((*s.add(j) >> 6) << 4)) as i32)
+    }
+}
+
+#[inline(always)]
+unsafe fn hsum8(a: __m256) -> f32 {     // ((a0+a4)+(a2+a6)) + ((a1+a5)+(a3+a7)), as hsum_float_8
+    let x = _mm_add_ps(_mm256_extractf128_ps::<1>(a), _mm256_castps256_ps128(a));
+    let y = _mm_add_ps(x, _mm_movehl_ps(x, x));
+    _mm_cvtss_f32(_mm_add_ss(y, _mm_movehdup_ps(y)))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn q5k_rows(n: usize, rows: usize, p: *const u8, q: *const u8, cols: usize, y: *mut f32, ld: usize) {
+    let nb = n / 256;
+    let mut acc = vec![_mm256_setzero_ps(); cols];
+    let mut summs = vec![0f32; cols];
+    let low = _mm256_set1_epi8(0x0f);
+    let sixteen = _mm256_set1_epi8(16);
+    for r in 0..rows {
+        for c in 0..cols { acc[c] = _mm256_setzero_ps(); summs[c] = 0.0; }
+        for b in 0..nb {
+            let x = p.add((r * nb + b) * 176);
+            let d = _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128((x as *const u16).read_unaligned() as i32)));
+            let dmin = _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128((x.add(2) as *const u16).read_unaligned() as i32)));
+            let sc = x.add(4);
+            let qh = _mm256_loadu_si256(x.add(16).cast());
+            let mut wq = [_mm256_setzero_si256(); 8];
+            let mut ks = [_mm256_setzero_si256(); 8];
+            let mut mn = [0i32; 8];
+            for g in 0..8 {
+                let qs = _mm256_loadu_si256(x.add(48 + 32 * (g >> 1)).cast());
+                let nib = if g & 1 == 1 { _mm256_and_si256(_mm256_srli_epi16::<4>(qs), low) } else { _mm256_and_si256(qs, low) };
+                let bit = _mm256_set1_epi8((1u8 << g) as i8);
+                let h = _mm256_and_si256(_mm256_cmpeq_epi8(_mm256_and_si256(qh, bit), bit), sixteen);
+                wq[g] = _mm256_or_si256(nib, h);
+                let (scv, mnv) = q5k_scale_min(g, sc);
+                ks[g] = _mm256_set1_epi16(scv as i16);
+                mn[g] = mnv;
+            }
+            for c in 0..cols {
+                let qb = q.add((c * nb + b) * 292);
+                let yd = (qb as *const f32).read_unaligned();
+                let mut lanes = _mm256_setzero_si256();
+                for g in 0..8 {
+                    let a = _mm256_loadu_si256(qb.add(4 + 32 * g).cast());
+                    lanes = _mm256_add_epi32(lanes, _mm256_madd_epi16(_mm256_maddubs_epi16(wq[g], a), ks[g]));
+                }
+                let deff = yd * d;
+                acc[c] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(lanes), _mm256_set1_ps(deff), acc[c]);
+                let bs = qb.add(260) as *const i16;
+                let mut tot = 0i32;
+                for m in 0..4 {
+                    let s0 = bs.add(4 * m).read_unaligned() as i32 + bs.add(4 * m + 1).read_unaligned() as i32;
+                    let s1 = bs.add(4 * m + 2).read_unaligned() as i32 + bs.add(4 * m + 3).read_unaligned() as i32;
+                    tot += mn[2 * m] * s0 + mn[2 * m + 1] * s1;
+                }
+                let dm = -yd * dmin;
+                summs[c] += dm * tot as f32;
+            }
+        }
+        for c in 0..cols { *y.add(r + c * ld) = hsum8(acc[c]) + summs[c]; }
+    }
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Persistent CPU worker pool for the CPU row share: one call per matmul group, rows cut into small chunks
+// taken from an atomic counter, so threads sharing a core (hyperthreads) or interrupted by the OS simply take
+// fewer chunks instead of making the whole group wait. Results are identical: each row is computed by the
+// same kernel whatever thread runs it.
+use std::sync::atomic::{AtomicUsize, AtomicU64, Ordering};
+use std::sync::{Mutex, Condvar, OnceLock};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ShareTask { n: usize, rows: usize, p: *const u8, row_bytes: usize, y: *mut f32, ld: usize, kind: i32 }
+
+#[derive(Clone, Copy)]
+struct Job { tasks: *const ShareTask, ntasks: usize, chunk: usize, act: *const u8, q: *const u8, cols: usize,
+             fixoff: *const u32, fixpos: *const u16, variant: i32, total: usize }
+unsafe impl Send for Job {}
+
+struct Pool { gen: Mutex<(u64, Option<Job>)>, cv: Condvar, next: AtomicUsize, done: AtomicUsize, fin: Mutex<u64>, fin_cv: Condvar, epoch: AtomicU64,
+             active: AtomicUsize }
+unsafe impl Sync for Pool {}
+static POOL: OnceLock<&'static Pool> = OnceLock::new();
+
+unsafe fn run_chunk(j: &Job, idx: usize) {
+    // map a global chunk index to (task, row range)
+    let mut k = idx;
+    for t in 0..j.ntasks {
+        let tk = &*j.tasks.add(t);
+        let nch = (tk.rows + j.chunk - 1) / j.chunk;
+        if k < nch {
+            let lo = k * j.chunk; let hi = (lo + j.chunk).min(tk.rows);
+            let p = tk.p.add(lo * tk.row_bytes); let y = tk.y.add(lo);
+            match tk.kind {
+                0 => wide_rows_v(j.variant, tk.n, hi - lo, p, j.act, j.cols, j.fixoff, j.fixpos, y, tk.ld),
+                2 => q5k_rows(tk.n, hi - lo, p, j.q, j.cols, y, tk.ld),
+                _ => {}
+            }
+            return;
+        }
+        k -= nch;
+    }
+}
+
+fn worker(pool: &'static Pool) {
+    let mut seen = 0u64;
+    loop {
+        let job = {
+            let mut g = pool.gen.lock().unwrap();
+            while g.0 == seen { g = pool.cv.wait(g).unwrap(); }
+            seen = g.0;
+            pool.active.fetch_add(1, Ordering::AcqRel);     // under the lock: the caller sees us before resetting
+            g.1.unwrap()
+        };
+        work(pool, &job);
+        pool.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn work(pool: &Pool, job: &Job) {
+    loop {
+        let i = pool.next.fetch_add(1, Ordering::AcqRel);
+        if i >= job.total { break; }
+        unsafe { run_chunk(job, i); }
+        if pool.done.fetch_add(1, Ordering::AcqRel) + 1 == job.total {
+            let mut f = pool.fin.lock().unwrap(); *f = pool.epoch.load(Ordering::Acquire); pool.fin_cv.notify_all();
+        }
+    }
+}
+
+/// Run every task's rows (kind 0: IQ2_XXS wide kernel on biased activations `act`; kind 2: Q5_K on raw q8 `q`)
+/// on `threads` persistent workers plus the caller. `chunk` rows per work item. Blocks until all rows are done.
+#[no_mangle]
+pub unsafe extern "C" fn share_run(tasks: *const ShareTask, ntasks: usize, chunk: usize, act: *const u8, q: *const u8,
+                                   cols: usize, fixoff: *const u32, fixpos: *const u16, variant: i32, threads: usize) {
+    let pool: &'static Pool = *POOL.get_or_init(|| {
+        let p: &'static Pool = Box::leak(Box::new(Pool { gen: Mutex::new((0, None)), cv: Condvar::new(), next: AtomicUsize::new(0),
+            done: AtomicUsize::new(0), fin: Mutex::new(0), fin_cv: Condvar::new(), epoch: AtomicU64::new(0), active: AtomicUsize::new(0) }));
+        for _ in 0..threads.max(1) - 1 { std::thread::spawn(move || worker(p)); }
+        p
+    });
+    let mut total = 0;
+    for t in 0..ntasks { let tk = &*tasks.add(t); total += (tk.rows + chunk - 1) / chunk; }
+    if total == 0 { return; }
+    let job = Job { tasks, ntasks, chunk, act, q, cols, fixoff, fixpos, variant, total };
+    let ep;
+    {
+        // no worker may still be inside the previous job when its counters are reset
+        let mut g = pool.gen.lock().unwrap();
+        while pool.active.load(Ordering::Acquire) != 0 { drop(g); std::thread::yield_now(); g = pool.gen.lock().unwrap(); }
+        ep = pool.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        pool.next.store(0, Ordering::Release); pool.done.store(0, Ordering::Release);
+        g.0 += 1; g.1 = Some(job);
+    }
+    pool.cv.notify_all();
+    work(pool, &job);
+    let mut f = pool.fin.lock().unwrap();
+    while *f != ep { f = pool.fin_cv.wait(f).unwrap(); }
+}
+
 include!("ops.rs");

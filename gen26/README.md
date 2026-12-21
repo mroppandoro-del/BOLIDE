@@ -110,15 +110,15 @@ The prompt is repetitive, so acceptance here is high. Pass cost (GPU streaming, 
 
 ## Measured: varied prompts (honest benchmark)
 
-`python gen26/bench_spec.py --ref` records stock llama.cpp greedy continuations, one token per decode: 32 tokens, raw prompts, CPU, same settings as above. `python gen26/bench_spec.py --depth 8 --gpu 0.22 --gpu-draft --threads 12` regenerates them with BOLIDE exact tree speculation (v3 pipeline, below). **Every continuation matched the stock token IDs.**
+`python gen26/bench_spec.py --ref` records stock llama.cpp greedy continuations, one token per decode: 32 tokens, raw prompts, CPU, same settings as above. `python gen26/bench_spec.py --depth 8 --gpu 0.27 --gpu-draft --threads 12` regenerates them with BOLIDE exact tree speculation (v3 pipeline, below). **Every continuation matched the stock token IDs.**
 
 | Prompt | Stock llama.cpp t/s | BOLIDE t/s (depth 8) | Tokens per pass | Speedup |
 |---|---:|---:|---:|---:|
-| Story ("Once upon a time…") | 0.543 | 2.537 | 4.12 | 4.67x |
-| Code (Python docstring) | 0.558 | 4.410 | 7.20 | 7.90x |
-| Explanation (photosynthesis) | 0.559 | 4.927 | 8.00 | 8.81x |
-| Q&A ("Why is the sky blue?") | 0.568 | 4.467 | 7.40 | 7.86x |
-| **Geometric mean** | 0.557 | **3.961** | | **7.11x** |
+| Story ("Once upon a time…") | 0.543 | 2.734 | 4.12 | 5.04x |
+| Code (Python docstring) | 0.558 | 4.774 | 7.20 | 8.56x |
+| Explanation (photosynthesis) | 0.559 | 5.356 | 8.00 | 9.58x |
+| Q&A ("Why is the sky blue?") | 0.568 | 4.877 | 7.40 | 8.59x |
+| **Geometric mean** | 0.557 | **4.297** | | **7.71x** |
 
 How the geometric mean moved (same prompts, same draft model, depth 8; every run token-identical to stock; `results/bench_spec_*.json`):
 
@@ -131,11 +131,12 @@ How the geometric mean moved (same prompts, same draft model, depth 8; every run
 | + **v3 pipeline**: GPU-resident forward with exact glue kernels, zero-copy small transfers, width-matched tiles | 2.405 |
 | + GPU draft: the 3B draft runs from VRAM (31 ms per token instead of 108 ms on the CPU) | 3.439 |
 | + occupancy-capped IQ2 tiles (`wide5L`, two CTAs per SM) and 12 CPU threads* | 3.596 |
-| + **fused K-quant kernels** (`kfused`: Q2_K/Q4_K decoded from raw blocks in registers), norm squares staged in shared memory, CPU share 0.22 | **3.961** |
+| + fused K-quant kernels (`kfused`: Q2_K/Q4_K decoded from raw blocks in registers), norm squares staged in shared memory, CPU share 0.22 | 3.961 |
+| + **persistent Rust worker pool** for the CPU rows (`share_run`, 16 threads, 32-row chunks from an atomic counter), wide exact Q5_K output kernel, CPU share 0.27 | **4.297** |
 
 \* Measured from the console log; its result file was overwritten by a later run.
 
-Policy sweeps on the GPU-draft pipeline (before `kfused`), geometric mean t/s: fixed depth 12 3.204; adaptive depth from the observed acceptance rate (max 16) 3.547; depth 12 with confidence stop p=0.3 3.401, p=0.5 3.313; trees depth 6 width 2 2.886 (story improves to 5.5 tokens per pass, the rest lose depth), depth 8 width 2 on the first 2 or 4 levels 3.095 and 3.220. A plain depth-8 chain stays best. Earlier sweeps (v2 pipeline), geometric mean t/s: depth 4 1.305, depth 8 1.644, depth 12 1.563, depth 16 1.309; confidence-adaptive depth p=0.5 1.609, p=0.7 1.620. Pre-drafting the next chain on the CPU during verification did not help (v3: 2.414 vs 2.405). One run each on one laptop; thermal variance applies.
+With the worker pool, depth 10 ties depth 8 (4.294; code 5.70 t/s, story 2.46), and following the last pass's acceptance (depth = accepted + 3, 5 to 12) gives 3.796. Policy sweeps on the GPU-draft pipeline (before `kfused`), geometric mean t/s: fixed depth 12 3.204; adaptive depth from the observed acceptance rate (max 16) 3.547; depth 12 with confidence stop p=0.3 3.401, p=0.5 3.313; trees depth 6 width 2 2.886 (story improves to 5.5 tokens per pass, the rest lose depth), depth 8 width 2 on the first 2 or 4 levels 3.095 and 3.220. A plain depth-8 chain stays best. Earlier sweeps (v2 pipeline), geometric mean t/s: depth 4 1.305, depth 8 1.644, depth 12 1.563, depth 16 1.309; confidence-adaptive depth p=0.5 1.609, p=0.7 1.620. Pre-drafting the next chain on the CPU during verification did not help (v3: 2.414 vs 2.405). One run each on one laptop; thermal variance applies.
 
 ## New: v3 pipeline, a GPU-resident exact forward (`glue.cu`, `gpu_forward.py`)
 
@@ -170,6 +171,10 @@ GPU time per 9-node pass, by kernel (`timeline.py --draftmode`): fused IQ2 903 m
 | 9 nodes | 1.49 s | 1.31 s (CPU share 0.22) |
 | 13 nodes | 1.72 s | 1.54 s |
 
+## New: a persistent CPU worker pool and a wide Q5_K output kernel (`wide.rs`)
+
+Single-thread timing (`bench_cpu1.py`) shows the CPU IQ2 kernel costs about 140 cycles of decode per row block plus about 15 cycles per column, which is close to the `maddubs`/`madd` port limit. The loss was in threading. Equal Python jobs on 12 threads over 8 cores left hyperthread-paired cores finishing last, and every matmul group waited for them. `share_run` keeps 16 Rust workers alive and hands out 32-row chunks from an atomic counter, one call per group. One group (two 15 MB CPU shares) at 9 columns takes 4.19 ms instead of 6.5 ms (7.2 vs 4.6 GB/s); results are identical by construction. The 70B output projection (Q5_K, 722 MB, on the CPU) now uses `q5k_rows`, which decodes each row block once for all columns (bit-exact against stock `vec_dot`, `test_q5k.py`), and runs on the same pool. With the faster CPU side the best CPU share rises from 0.22 to 0.27. A 9-node pass takes 1.23 s, 11 nodes 1.30 s, 12 nodes 1.39 s.
+
 Also tried: a CPU kernel on a pre-expanded 4-bit format of the CPU's rows (one `pshufb` per 32 weights, bit-exact, `iq2_to_nib` and `wide_nib_rows_v` in `wide.rs`). It is only 15% faster at 9 columns, because decode is not the main CPU cost, and it needs 7 GB of RAM, so it is not used.
 
 ## Found: runtime fragility
@@ -178,7 +183,7 @@ Ollama self-updated on 2026-12-18 05:56. The pinned `libllama.dll` (ABI hash `4e
 
 ## Next
 
-1. The pass is PCIe-bound (14.6 GB at 11.3 GB/s in the GPU-draft layout). Fewer bytes over PCIe means a larger CPU share, and that needs a faster CPU kernel: it runs at about 7 int8 MACs per cycle per core against roughly 64 available, and the cost is in the column work, not the decode.
+1. A 9-node pass is now balanced between PCIe (73% of IQ2 rows) and the CPU (27%, at about 7 GB/s with 16 threads). Both sides are near their measured limits; the next gains need fewer bytes per pass or more accepted tokens per pass.
 2. Raise accepted tokens per pass: a better draft for low-acceptance text (the story prompt accepts 4.1 tokens per pass).
 3. Own the runtime: a vendored, pinned GGML build.
 
