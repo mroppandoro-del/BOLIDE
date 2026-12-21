@@ -190,7 +190,7 @@ Also tried: a CPU kernel on a pre-expanded 4-bit format of the CPU's rows (one `
 | Llama 3.2 3B Q4_K_S | 2.754 | 4.828 | 5.330 | 4.974 | 4.333 |
 | Llama 3.2 1B Q4_K_M | 2.851 | 5.609 | 5.147 | 5.851 | **4.685** |
 
-All token-identical to stock. With the 1B, depth 7 gives 4.007, depth 9 4.551, depth 10 4.204 and depth 12 4.068, because passes beyond 9 nodes push the CPU share up. CPU share 0.22/0.25/0.27/0.30 gives 1.191/1.154/1.136/1.131 s per 9-node pass, so 0.27 stays.
+All token-identical to stock. With the 1B, depth 7 gives 4.007, depth 9 4.551, depth 10 4.204 and depth 12 4.068, because passes beyond 9 nodes push the CPU share up. CPU share 0.22/0.25/0.27/0.30 gives 1.191/1.154/1.136/1.131 s per 9-node pass, so 0.27 stays. Pre-drafting during verification (`--overlap`) with the 1B gives 4.539: it hits on 0 to 2 of 5 to 9 passes and slows each pass by about 0.05 s.
 
 ## Measured: the remaining walls
 
