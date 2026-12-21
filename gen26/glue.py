@@ -11,6 +11,7 @@ class Glue:
     def __init__(self):
         self.mod, _ = compile_module((ROOT / 'gen26/glue.cu').read_bytes(), b'glue.cu')
         self.fns = {}
+        self.attn_v2 = True      # attn2 (shared K/V tiles per KV head); False: the original attn
 
     def f(self, name):
         if name not in self.fns: self.fns[name] = ptr(cu.cuModuleGetFunction, self.mod, name.encode())
@@ -30,6 +31,12 @@ class Glue:
         self.launch('rope_kv', cols, 256, [Q, Kn, Vn, cs, dst, I(n_head), I(n_kv), I(hd), Kc, Vc, I(ctx)], stream)
 
     def attn(self, Q, Kc, Vc, rows, offs, cols, n_head, n_kv, hd, ctx, lpmax, scale, out, stream=None):
+        G = n_head // n_kv
+        if self.attn_v2 and hd % 32 == 0 and (hd // 2) % 2 == 0 and n_head % n_kv == 0 and G <= 32:   # attn2: shared K/V tiles
+            shared = 32 * (hd + 2) * 2 + 32 * 34 * 2 + 32 * 4 + G * (hd + lpmax + lpmax // 8) * 4
+            self.launch('attn2', cols * n_kv, 32 * G,
+                        [Q, Kc, Vc, rows, offs, I(cols), I(n_head), I(n_kv), I(hd), I(ctx), I(lpmax), F(scale), out], stream, shared)
+            return
         WPC = 4
         shared = WPC * (hd + lpmax + lpmax // 8) * 4
         self.launch('attn', -(-cols * n_head // WPC), 32 * WPC,

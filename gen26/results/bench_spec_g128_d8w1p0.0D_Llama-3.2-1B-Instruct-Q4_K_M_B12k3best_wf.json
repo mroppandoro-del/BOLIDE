@@ -28,46 +28,46 @@
    "tokens_per_pass": 5.33,
    "passes": 24,
    "predraft_hits": 0,
-   "verify_s": 1.396,
+   "verify_s": 1.275,
    "mean_depth": 8.0,
-   "bolide_tps": 3.39,
+   "bolide_tps": 3.695,
    "stock_tps": 0.585,
-   "speedup": 5.79
+   "speedup": 6.32
   },
   "code": {
    "exact": true,
    "tokens_per_pass": 6.85,
    "passes": 20,
    "predraft_hits": 0,
-   "verify_s": 1.418,
+   "verify_s": 1.268,
    "mean_depth": 8.0,
-   "bolide_tps": 4.294,
+   "bolide_tps": 4.767,
    "stock_tps": 0.588,
-   "speedup": 7.3
+   "speedup": 8.11
   },
   "explain": {
    "exact": true,
    "tokens_per_pass": 7.17,
    "passes": 18,
    "predraft_hits": 0,
-   "verify_s": 1.366,
+   "verify_s": 1.279,
    "mean_depth": 8.0,
-   "bolide_tps": 4.632,
+   "bolide_tps": 4.946,
    "stock_tps": 0.591,
-   "speedup": 7.84
+   "speedup": 8.37
   },
   "qa": {
    "exact": true,
    "tokens_per_pass": 6.79,
    "passes": 19,
    "predraft_hits": 0,
-   "verify_s": 1.411,
+   "verify_s": 1.285,
    "mean_depth": 8.0,
-   "bolide_tps": 4.268,
+   "bolide_tps": 4.657,
    "stock_tps": 0.595,
-   "speedup": 7.17
+   "speedup": 7.83
   }
  },
- "geo_mean_tps": 4.119,
+ "geo_mean_tps": 4.488,
  "all_exact": true
 }

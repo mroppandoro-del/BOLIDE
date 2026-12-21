@@ -247,6 +247,98 @@ extern "C" __global__ void attn(const float* __restrict__ Q, const __half* __res
     }
 }
 
+// attn2: the same arithmetic as attn, reorganized for memory. One CTA per (column, KV head); warp w is query head
+// kvh*G + w (G = n_head / n_kv). 32-token tiles of K rows and of transposed V are staged once in padded shared
+// memory with coalesced loads and read by all G heads. Every product and every accumulation step happens in the
+// same order as in attn, so outputs are bit-identical.
+#define VP 34      // V tile row stride in halves (32 + 2)
+extern "C" __global__ void attn2(const float* __restrict__ Q, const __half* __restrict__ Kc, const __half* __restrict__ Vc,
+                                 const int* __restrict__ rows, const int* __restrict__ offs, int cols, int n_head, int n_kv,
+                                 int hd, int ctx, int lpmax, float scale, float* __restrict__ out) {
+    extern __shared__ float sh[];
+    const int G = n_head / n_kv, warp = threadIdx.x >> 5, lane = threadIdx.x & 31, nt = blockDim.x;
+    const int col = blockIdx.x / n_kv, kvh = blockIdx.x % n_kv, h = kvh * G + warp;
+    const int KP = hd + 2;                            // K tile row stride in halves: an odd number of words, so
+    __half* sK = (__half*)sh;                         // lane t's reads fall on distinct banks; [32][KP]
+    __half* sV = sK + 32 * KP;                        // [32 dims][VP]
+    int* srw = (int*)(sV + 32 * VP);                  // [32] row ids of the tile
+    float* qh = (float*)(srw + 32) + warp * (hd + lpmax + lpmax / 8);
+    float* kq = qh + hd;
+    float* cs = kq + lpmax;
+    const int o0 = offs[col], L = offs[col + 1] - o0, Lp = (L + 31) / 32 * 32;
+    const int* rw = rows + o0;
+    const float* qp = Q + ((size_t)col * n_head + h) * hd;
+    for (int d = lane; d < hd; d += 32) qh[d] = __half2float(__float2half_rn(qp[d]));
+    // scores, one 32-token tile at a time
+    for (int c0 = 0; c0 < Lp; c0 += 32) {
+        __syncthreads();
+        if (threadIdx.x < 32) srw[threadIdx.x] = (c0 + threadIdx.x < L) ? rw[c0 + threadIdx.x] : rw[0];
+        __syncthreads();
+        for (int i = threadIdx.x; i < 32 * (hd / 2); i += nt) {        // 4-byte loads: row r, word q
+            int r = i / (hd / 2), q = i % (hd / 2);
+            *(unsigned*)(sK + r * KP + q * 2) = *(const unsigned*)(Kc + ((size_t)srw[r] * n_kv + kvh) * hd + q * 2);
+        }
+        __syncthreads();
+        const int t = c0 + lane;
+        float r = 0.0f;
+        if (t < L) {
+            const __half* kr = sK + lane * KP;
+            float s[4][8];
+            for (int j = 0; j < 4; ++j) for (int e = 0; e < 8; ++e) s[j][e] = 0.0f;
+            for (int i = 0; i < hd; i += 32)
+                for (int j = 0; j < 4; ++j)
+                    for (int e = 0; e < 8; ++e) s[j][e] = __half2float(kr[i + j * 8 + e]) * qh[i + j * 8 + e] + s[j][e];
+            r = reduce32(s);
+        }
+        float wp = r * scale;
+        wp = wp + 1.0f * (t < L ? 0.0f : -__int_as_float(0x7f800000));
+        kq[t] = wp;
+    }
+    __syncwarp();
+    float mx = -__int_as_float(0x7f800000);
+    for (int t = lane; t < Lp; t += 32) mx = fmaxf(mx, kq[t]);
+    for (int o = 16; o; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
+    for (int t = lane; t < Lp; t += 32) kq[t] = g_expf(kq[t] - mx);
+    __syncwarp();
+    for (int ch = lane; ch < Lp / 8; ch += 32) {
+        const float* v = kq + ch * 8;
+        cs[ch] = ((v[0] + v[4]) + (v[2] + v[6])) + ((v[1] + v[5]) + (v[3] + v[7]));
+    }
+    __syncwarp();
+    float sinv = 0.f;
+    if (lane == 0) {
+        double sum = 0.0;
+        for (int ch = 0; ch < Lp / 8; ++ch) sum += (double)cs[ch];
+        sinv = (float)(1.0 / sum);
+    }
+    sinv = __shfl_sync(0xffffffffu, sinv, 0);
+    for (int t = lane; t < Lp; t += 32) kq[t] = __half2float(__float2half_rn(kq[t] * sinv));
+    __syncwarp();
+    // values: 32 output dims at a time (lane = dim), 32-token tiles of transposed V
+    for (int d0 = 0; d0 < hd; d0 += 32) {
+        float s[4][8];
+        for (int j = 0; j < 4; ++j) for (int e = 0; e < 8; ++e) s[j][e] = 0.0f;
+        for (int c0 = 0; c0 < Lp; c0 += 32) {
+            __syncthreads();
+            if (threadIdx.x < 32) srw[threadIdx.x] = (c0 + threadIdx.x < L) ? rw[c0 + threadIdx.x] : rw[0];
+            __syncthreads();
+            for (int i = threadIdx.x; i < 32 * 32; i += nt) {           // dim dd, token tt: coalesced over tokens
+                int dd = i / 32, tt = i % 32;
+                sV[dd * VP + tt] = Vc[((size_t)kvh * hd + d0 + dd) * ctx + srw[tt]];
+            }
+            __syncthreads();
+            const __half* vr = sV + lane * VP;
+            for (int j = 0; j < 4; ++j)
+                for (int e = 0; e < 8; ++e) {
+                    int t = c0 + j * 8 + e;
+                    float vv = t < L ? __half2float(vr[j * 8 + e]) : 0.0f;
+                    s[j][e] = vv * kq[t] + s[j][e];
+                }
+        }
+        out[((size_t)col * n_head + h) * hd + d0 + lane] = reduce32(s);
+    }
+}
+
 // X = Y + X (ggml_add(cur, inpSA): addition is commutative, so the bits match)
 extern "C" __global__ void add_inplace(float* __restrict__ X, const float* __restrict__ Y, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;

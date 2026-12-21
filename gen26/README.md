@@ -139,7 +139,8 @@ How the geometric mean moved (same prompts, same draft model, depth 8; every run
 | + Llama 3.2 1B Q4_K_M draft instead of the 3B (14 ms per token instead of 29; 1.1 GB more 70B weights resident) | 4.685 |
 | + best-first draft trees (9 nodes chosen by path probability, `--budget 9 --ksib 3 --best`) and single-column draft kernels (12.0 ms per token) | 4.815 |
 | + `wide6S` IQ2 kernel (sign masks by ALU, 12 to 14% faster), 12-node best-first trees, CPU share by pass width (`--budget 12 --wide-frac '{"11":0.24,"13":0.22,"15":0.19}'`) | 4.944 |
-| + **faster draft trees**: nodes in their own KV slots (no cache re-sync), candidates from a GPU top-k kernel, q/k/v and gate/up in one launch each | **5.054** |
+| + faster draft trees: nodes in their own KV slots (no cache re-sync), candidates from a GPU top-k kernel, q/k/v and gate/up in one launch each | 5.054 |
+| + **`attn2`**: exact attention with K/V tiles staged once per KV head in shared memory (4.5 to 11x faster kernel) | **5.208** |
 
 \* Measured from the console log; its result file was overwritten by a later run.
 
@@ -280,6 +281,19 @@ Building a 12-node best-first tree took 189 to 199 ms per pass, about 14% of a c
 |---|---:|---:|---:|---:|---:|
 | 32 tokens | 2.731 | 5.853 | 6.407 | 6.369 | **5.054** |
 | 128 tokens | 3.390 | 4.294 | 4.632 | 4.268 | **4.119** |
+
+## Measured: exact attention with shared K/V tiles (`glue.cu` `attn2`)
+
+At 150 tokens of context a 13-node pass took 1.50 s instead of 1.255 s, almost all of it waiting for attention before the output projection (about 3 ms per layer for a few tens of MFLOP). `attn` gives each (column, head) a warp whose lanes read whole K rows and strided V columns straight from VRAM: uncoalesced, and repeated for the 8 query heads that share a KV head and for every column.
+
+`attn2` runs one CTA per (column, KV head), one warp per query head. Each 32-token tile of K rows and of transposed V is loaded once with coalesced loads into padded shared memory (row strides of an odd number of words, so the lanes' reads fall on distinct banks) and read by all heads of the group. Every product and every accumulation happens in the same order as in `attn` (the `ggml_vec_dot_f16` structure, the f16 rounding of q and of the probabilities, the double sum of the chunk sums), so outputs are bit-identical: checked against `attn` on random data with tree-shaped row lists (head dims 128 and 64, 1 to 13 columns, 7 to 480 tokens), by `test_glue.py` and by `test_engine.py all --draftmode`. Kernel time, 64 query / 8 KV heads: 13 columns at 160 tokens 3.56 to 0.33 ms, at 480 tokens 10.5 to 1.2 ms; 9 columns at 20 tokens 0.27 to 0.05 ms. The 1B draft (head dim 64) uses it too.
+
+| 1B Q4_K_M draft, best-first 12 nodes, CPU share by width (token-identical to stock) | Story | Code | Explanation | Q&A | Geo mean |
+|---|---:|---:|---:|---:|---:|
+| 32 tokens | 2.808 | 5.975 | 6.518 | 6.728 | **5.208** |
+| 128 tokens | 3.695 | 4.767 | 4.946 | 4.657 | **4.488** |
+
+With `attn2` a 13-node pass at 128 tokens takes about 1.27 s instead of 1.40, and the 128-token suite gains 9% (4.119 to 4.488). Three 32-token runs gave 5.185 (draft still on `attn`), 5.069 and 5.208; the spread is the laptop's thermal variance.
 
 ## Measured: a draft head on the 70B's own hidden states (pilot)
 
