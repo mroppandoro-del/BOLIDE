@@ -116,7 +116,7 @@ def spec_stage(gen, depth, width, gpu, min_p=0.0, overlap=False, glue=False, gpu
             depths.append(d_use)
             if pre is not None and pre[0] == seq: dt, dp = pre[1], pre[2]; hits += 1
             elif ADAPT: dt, dp = draft.tree_adaptive(seq, BUDGET or 15, ADAPT_COST, 0.25 * ADAPT, k=KSIB)
-            elif BUDGET and BEST: dt, dp = draft.tree_best(seq, BUDGET, k=KSIB, temp=TEMP)
+            elif BUDGET and BEST: dt, dp = draft.tree_fast(seq, BUDGET, k=KSIB) if TEMP == 1.0 and hasattr(draft, 'tree_fast') else draft.tree_best(seq, BUDGET, k=KSIB, temp=TEMP)
             elif BUDGET: dt, dp = draft.tree_budget(seq, BUDGET, dmax=d_use, ksib=KSIB)
             else: dt, dp = draft.tree(seq, d_use, width, min_p, branch=BRANCH, branch_p=BRANCH_P) if (BRANCH or BRANCH_P) else draft.tree(seq, d_use, width, min_p)
             tokens, parents = [nxt] + dt, [-1] + dp

@@ -138,7 +138,8 @@ How the geometric mean moved (same prompts, same draft model, depth 8; every run
 | + 200 MB more 70B weights resident in VRAM (smaller safety margin; about 70 MB stays free) | 4.333 |
 | + Llama 3.2 1B Q4_K_M draft instead of the 3B (14 ms per token instead of 29; 1.1 GB more 70B weights resident) | 4.685 |
 | + best-first draft trees (9 nodes chosen by path probability, `--budget 9 --ksib 3 --best`) and single-column draft kernels (12.0 ms per token) | 4.815 |
-| + **`wide6S` IQ2 kernel** (sign masks by ALU, 12 to 14% faster), 12-node best-first trees, CPU share by pass width (`--budget 12 --wide-frac '{"11":0.24,"13":0.22,"15":0.19}'`) | **4.944** |
+| + `wide6S` IQ2 kernel (sign masks by ALU, 12 to 14% faster), 12-node best-first trees, CPU share by pass width (`--budget 12 --wide-frac '{"11":0.24,"13":0.22,"15":0.19}'`) | 4.944 |
+| + **faster draft trees**: nodes in their own KV slots (no cache re-sync), candidates from a GPU top-k kernel, q/k/v and gate/up in one launch each | **5.054** |
 
 \* Measured from the console log; its result file was overwritten by a later run.
 
@@ -264,6 +265,21 @@ With 12 draft nodes Q&A commits 9.5 tokens per pass and explanation 9.25 (32 tok
 * **GPU kernel variants:** replicating the grid table so each row of a warp reads its own banks gained 1 to 2% (not kept); a register prefetch of the next weight stage made `wide5L` slower.
 * **Prompt lookup** (`GpuDraft.lookup` / `tree_lookup`: the tokens that followed the latest earlier occurrence of the text's last 2 to 8 tokens, merged into the best-first tree at no draft cost) changes nothing on these prompts (simulated 4.26 vs 4.27 with 3 extra nodes, 4.34 vs 4.36 at 12 nodes): where the text repeats, the 1B draft already predicts it.
 * **CPU decode alternatives** (single thread, cycles per 256-weight row-block at 9 columns, nominal 4 GHz): current decode (four grid loads combined with shuffles, vector sign computation) 256 to 261; one `vpgatherqq` for the four grid entries 467 to 469, because gathers carry the Gather Data Sampling microcode mitigation on this CPU; signed weights from gen25's 256 KB `CODES` table (one scalar load per 8 weights, no sign work) 334 to 336, because the random table reads miss L1 and L2.
+
+## Measured: faster draft trees
+
+Building a 12-node best-first tree took 189 to 199 ms per pass, about 14% of a cycle. Three changes, none of which changes a proposed token:
+
+* **Merged launches** (`GpuDraft.fused`): each layer's q, k (and v where it is also Q4_K) and its gate and up matrices are stored back to back in VRAM, so a single-column step multiplies each group in one launch. 12.1 to 11.7 ms per draft token; logits bit-identical (`max |diff| = 0` on 30 tokens).
+* **No cache re-sync** (`GpuDraft.tree_fast`): `tree_best` re-ran the draft from the branch point whenever the next best node sat on another branch. Now every node is one single-column step in its own KV slot, attending to the prompt and its ancestors (`forward_nodes`), so switching branches costs nothing.
+* **Candidates on the GPU** (`draft.cu` `topk_lse`): per node, one 1,024-thread block computes the log-sum-exp and the top-k logits (ties to the lowest id, as `np.argmax`), so 7 numbers come back instead of 128,256 logits followed by NumPy softmax and partition.
+
+`tree_fast` builds the same trees as `tree_best` (checked on three prompts at 9 and 12 nodes) in 115 instead of 144 ms (9 nodes) and 150 instead of 192 ms (12 nodes). `bench_spec.py --best` uses it.
+
+| 1B Q4_K_M draft, best-first 12 nodes, CPU share by width (token-identical to stock) | Story | Code | Explanation | Q&A | Geo mean |
+|---|---:|---:|---:|---:|---:|
+| 32 tokens | 2.731 | 5.853 | 6.407 | 6.369 | **5.054** |
+| 128 tokens | 3.390 | 4.294 | 4.632 | 4.268 | **4.119** |
 
 ## Measured: a draft head on the 70B's own hidden states (pilot)
 

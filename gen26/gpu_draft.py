@@ -42,8 +42,24 @@ class GpuDraft:
             self.st = P(); check(rt.cudaStreamCreate(c.byref(self.st)))
         # weights to VRAM
         self.w = {}
+        # matrices that share an input and a quant type are stored back to back, so a single-column step can
+        # multiply them in one launch (self.fused); each keeps its own pointer for the per-matrix path
+        groups, self.fused = [], {}
+        for l in range(self.n_layer):
+            pre = f'blk.{l}.'
+            qkv = [pre + 'attn_q.weight', pre + 'attn_k.weight'] + ([pre + 'attn_v.weight'] if self.t[pre + 'attn_v.weight'][0] == self.t[pre + 'attn_q.weight'][0] else [])
+            groups += [qkv, [pre + 'ffn_gate.weight', pre + 'ffn_up.weight']]
+        grouped = {n for g in groups for n in g}
+        for g in groups:
+            if len({self.t[n][0] for n in g}) != 1:
+                grouped -= set(g); continue
+            arrs = [np.ascontiguousarray(self.t[n][2]) for n in g]
+            d = dmalloc(sum(x.nbytes for x in arrs)); off = 0
+            for n, x in zip(g, arrs):
+                check(rt.cudaMemcpy(P(d.value + off), P(x.ctypes.data), S(x.nbytes), 1)); self.w[n] = P(d.value + off); off += x.nbytes
+            self.fused[g[0]] = (d, sum(self.t[n][1][1] for n in g), len(g))
         for name, (kind, shape, data) in self.t.items():
-            if name in ('rope_freqs.weight',): continue
+            if name in ('rope_freqs.weight',) or name in grouped: continue
             arr = np.ascontiguousarray(data)
             if kind == 'F32': arr = arr.astype(np.float32)
             d = dmalloc(arr.nbytes); check(rt.cudaMemcpy(d, P(arr.ctypes.data), S(arr.nbytes), 1))
@@ -59,6 +75,7 @@ class GpuDraft:
         self.step_s = 0.012          # measured draft time per node (1B Q4_K_M, single-column kernels)
         self.head_rows = self.nv     # draft head: score only token ids < head_rows (the rest stay -inf)
         self.hlogs = pinned((16, self.nv), np.float32)     # logits of every node in forward_nodes
+        self.dlog = dmalloc(16 * self.nv * 4); self.htk = pinned((16 * 17,), np.float32)
         self.hX = pinned((m, E_), np.float32)
         self.hmeta = pinned((4 * m + 2 * m * ctx + 16,), np.int32); self.dmeta = dmalloc(self.hmeta[1].nbytes)
         self.hcs = pinned((m, self.hd), np.float32); self.dcs = dmalloc(m * self.hd * 4)
@@ -66,6 +83,7 @@ class GpuDraft:
         self.n_past = 0
         self.cache = []
         self.one = True
+        self.fuse = True               # single-column steps: q/k(/v) and gate/up in one launch each
         self.hlog[1][:] = -np.inf
 
     def f(self, name):
@@ -111,6 +129,10 @@ class GpuDraft:
         self.n_past = P0 + cols
         return lg
 
+    def forward_nodes_topk(self, tokens, pos, slots, attend, k):
+        """forward_nodes, but returns per node only (log-sum-exp, top-k logits, top-k ids), computed on the GPU."""
+        return self._run(tokens, pos, slots, [np.asarray(a, np.int32) for a in attend], all_logits=True, topk=k)
+
     def forward_nodes(self, tokens, pos, slots, attend):
         """Tree nodes in one call: token i sits at rope position pos[i], writes KV slot slots[i] and attends to
         the slots in attend[i] (its prefix, its ancestors and itself). Leaves n_past and the cache list alone.
@@ -118,7 +140,7 @@ class GpuDraft:
         assert len(tokens) <= self.max_cols and max(slots) < self.ctx
         return self._run(tokens, pos, slots, [np.asarray(a, np.int32) for a in attend], all_logits=True)
 
-    def _run(self, tokens, pos, slots, attend, all_logits):
+    def _run(self, tokens, pos, slots, attend, all_logits, topk=0):
         cols = len(tokens)
         gl, st, E_ = self.gl, self.st, self.n_embd
         meta = self.hmeta[1]
@@ -139,23 +161,41 @@ class GpuDraft:
         for l in range(self.n_layer):
             pre = f'blk.{l}.'
             self.launch('rmsnorm_f32', cols, 256, [self.X, self.w[pre + 'attn_norm.weight'], self.H, I(E_), F(self.eps)])
-            self.mm(pre + 'attn_q.weight', self.H, self.Q, cols, E_, E_)
-            self.mm(pre + 'attn_k.weight', self.H, self.K, cols, E_, self.kvd)
-            self.mm(pre + 'attn_v.weight', self.H, self.V, cols, E_, self.kvd)
+            fq = self.fused.get(pre + 'attn_q.weight') if (cols == 1 and self.fuse) else None
+            if fq:     # one launch for q, k (and v): outputs land back to back in Q, then K and V point into it
+                self.mm(pre + 'attn_q.weight', self.H, self.Q, 1, E_, fq[1], rows=fq[1])
+                Kp = P(self.Q.value + E_ * 4)
+                Vp = P(self.Q.value + (E_ + self.kvd) * 4) if fq[2] == 3 else self.V
+                if fq[2] == 2: self.mm(pre + 'attn_v.weight', self.H, self.V, cols, E_, self.kvd)
+            else:
+                Kp, Vp = self.K, self.V
+                self.mm(pre + 'attn_q.weight', self.H, self.Q, cols, E_, E_)
+                self.mm(pre + 'attn_k.weight', self.H, self.K, cols, E_, self.kvd)
+                self.mm(pre + 'attn_v.weight', self.H, self.V, cols, E_, self.kvd)
             Kl = P(self.Kc.value + l * self.ctx * self.kvd * 2); Vl = P(self.Vc.value + l * self.kvd * self.ctx * 2)
-            gl.rope_kv(self.Q, self.K, self.V, self.dcs, d_dst, cols, self.n_head, self.n_kv, self.hd, Kl, Vl, self.ctx, st)
+            gl.rope_kv(self.Q, Kp, Vp, self.dcs, d_dst, cols, self.n_head, self.n_kv, self.hd, Kl, Vl, self.ctx, st)
             gl.attn(self.Q, Kl, Vl, d_flat, d_offs, cols, self.n_head, self.n_kv, self.hd, self.ctx, lpmax, scale, self.A, st)
             self.mm(pre + 'attn_output.weight', self.A, self.O, cols, E_, E_)
             gl.add(self.X, self.O, cols * E_, st)
             self.launch('rmsnorm_f32', cols, 256, [self.X, self.w[pre + 'ffn_norm.weight'], self.H, I(E_), F(self.eps)])
-            self.mm(pre + 'ffn_gate.weight', self.H, self.G, cols, E_, self.ff)
-            self.mm(pre + 'ffn_up.weight', self.H, self.U, cols, E_, self.ff)
-            self.launch('swiglu_f32', -(-cols * self.ff // 256), 256, [self.G, self.U, self.H, I(cols * self.ff)])
+            fg = self.fused.get(pre + 'ffn_gate.weight') if (cols == 1 and self.fuse) else None
+            if fg:     # gate and up in one launch: up's outputs follow gate's in G
+                self.mm(pre + 'ffn_gate.weight', self.H, self.G, 1, E_, fg[1], rows=fg[1])
+                self.launch('swiglu_f32', -(-self.ff // 256), 256, [self.G, P(self.G.value + self.ff * 4), self.H, I(self.ff)])
+            else:
+                self.mm(pre + 'ffn_gate.weight', self.H, self.G, cols, E_, self.ff)
+                self.mm(pre + 'ffn_up.weight', self.H, self.U, cols, E_, self.ff)
+                self.launch('swiglu_f32', -(-cols * self.ff // 256), 256, [self.G, self.U, self.H, I(cols * self.ff)])
             self.mm(pre + 'ffn_down.weight', self.H, self.O, cols, self.ff, E_)
             gl.add(self.X, self.O, cols * E_, st)
         out = 'output.weight' if 'output.weight' in self.t else 'token_embd.weight'
         if all_logits:
             self.launch('rmsnorm_f32', cols, 256, [self.X, self.w['output_norm.weight'], self.H, I(E_), F(self.eps)])
+            if topk:    # candidates computed on the GPU: per column (lse, top-k logits, ids); logits stay in VRAM
+                self.mm(out, self.H, self.dlog, cols, E_, self.nv)
+                self.launch('topk_lse', cols, 1024, [self.dlog, I(self.nv), I(topk), self.htk[0]])
+                check(rt.cudaStreamSynchronize(st))
+                return self.htk[1][:cols * (1 + 2 * topk)].reshape(cols, 1 + 2 * topk).copy()
             self.mm(out, self.H, self.hlogs[0], cols, E_, self.nv)
             check(rt.cudaStreamSynchronize(st))
             return self.hlogs[1][:cols]
@@ -272,6 +312,31 @@ class GpuDraft:
                 tokens.append(t); parents.append(cur); kid = len(tokens); added += 1
             cur = kid
         return tokens, parents
+
+    def tree_fast(self, seq, budget, k=3):
+        """tree_best with the same selection rule, built without re-syncing the cache: every node is one
+        single-column step in its own KV slot (tree attention over seq and its ancestors), and the candidates
+        come from the GPU (log-sum-exp and top-k per node)."""
+        import heapq, itertools
+        tie = itertools.count()
+        L = len(seq)
+        def push(r, par, P):
+            lse = float(r[0])
+            for j in range(k):
+                heapq.heappush(heap, (-P * float(np.exp(np.float64(r[1 + 2 * j]) - lse)), next(tie), int(r[2 + 2 * j]), par))
+        heap, nodes, path, val = [], [], {0: []}, {}
+        base = np.arange(L, dtype=np.int32)
+        self.sync(seq[:-1])
+        r0 = self.forward_nodes_topk([seq[-1]], [L - 1], [L - 1], [base], k)[0]
+        self.cache = list(seq); self.n_past = L
+        push(r0, 0, 1.0)
+        while len(nodes) < budget and heap:
+            nv, _, s, par = heapq.heappop(heap)
+            nodes.append((s, par)); idx = len(nodes); path[idx] = path[par] + [L + idx - 1]; val[idx] = -nv
+            if len(nodes) < budget:
+                r = self.forward_nodes_topk([s], [L - 1 + len(path[idx])], [L + idx - 1], [np.concatenate([base, path[idx]])], k)[0]
+                push(r, idx, -nv)
+        return [t for t, _ in nodes], [p for _, p in nodes]
 
     def tree_best_batched(self, seq, budget, k=3, m=3, temp=1.0):
         """Best-first tree grown m nodes per draft call: the m best candidates join the tree together and one

@@ -389,3 +389,49 @@ extern "C" __global__ void __launch_bounds__(256) gemv_q4k_1(const u8* w, const 
 extern "C" __global__ void __launch_bounds__(256) gemv_q6k_1(const u8* w, const float* x, float* y, int nb, int rows, int cols, int ldx, int ldy) {
     gemv<14, 210, 2, 1>(w, x, y, nb, rows, cols, ldx, ldy);
 }
+
+// Draft tree candidates on the GPU: per column, log-sum-exp and the top K logits (ties -> lowest index, as
+// np.argmax). One 1024-thread block per column; out[col] = {lse, v0, i0, v1, i1, ...} (indices as floats).
+extern "C" __global__ void __launch_bounds__(1024) topk_lse(const float* __restrict__ X, int n, int K, float* __restrict__ out) {
+    __shared__ float sv[32]; __shared__ int si[32]; __shared__ float red[32];
+    __shared__ int chosen[8];
+    const float* x = X + (size_t)blockIdx.x * n;
+    float* o = out + (size_t)blockIdx.x * (1 + 2 * K);
+    const int tid = threadIdx.x, lane = tid & 31, wp = tid >> 5;
+    float gmax = -__int_as_float(0x7f800000);
+    for (int k = 0; k < K; ++k) {
+        float bv = -__int_as_float(0x7f800000); int bi = 0x7fffffff;
+        for (int i = tid; i < n; i += 1024) {
+            bool skip = false;
+            for (int c = 0; c < k; ++c) skip |= (chosen[c] == i);
+            float v = x[i];
+            if (!skip && (v > bv || (v == bv && i < bi))) { bv = v; bi = i; }
+        }
+        for (int s = 16; s; s >>= 1) {
+            float ov = __shfl_xor_sync(0xffffffffu, bv, s); int oi = __shfl_xor_sync(0xffffffffu, bi, s);
+            if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+        }
+        if (lane == 0) { sv[wp] = bv; si[wp] = bi; }
+        __syncthreads();
+        if (wp == 0) {
+            bv = sv[lane]; bi = si[lane];
+            for (int s = 16; s; s >>= 1) {
+                float ov = __shfl_xor_sync(0xffffffffu, bv, s); int oi = __shfl_xor_sync(0xffffffffu, bi, s);
+                if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+            }
+            if (lane == 0) { chosen[k] = bi; o[1 + 2 * k] = bv; o[2 + 2 * k] = (float)bi; }
+        }
+        __syncthreads();
+        if (k == 0) gmax = o[1];
+    }
+    float s = 0.f;
+    for (int i = tid; i < n; i += 1024) s += __expf(x[i] - gmax);
+    for (int d = 16; d; d >>= 1) s += __shfl_xor_sync(0xffffffffu, s, d);
+    if (lane == 0) red[wp] = s;
+    __syncthreads();
+    if (wp == 0) {
+        s = red[lane];
+        for (int d = 16; d; d >>= 1) s += __shfl_xor_sync(0xffffffffu, s, d);
+        if (lane == 0) o[0] = gmax + logf(s);
+    }
+}
