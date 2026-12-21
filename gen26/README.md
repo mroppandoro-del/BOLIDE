@@ -253,6 +253,16 @@ Best-first trees commit 8 to 13% more tokens per pass than the chain (128 tokens
 
 With 12 draft nodes Q&A commits 9.5 tokens per pass and explanation 9.25 (32 tokens); the story gains nothing from the extra nodes and loses to the longer passes (1.34 s). At 128 tokens a 13-node pass takes about 1.40 s, so the gain over 9 nodes shrinks to 0.8%. The 4.817 row is a rerun of the 4.815 configuration with the new kernel; its result file replaced the earlier one.
 
+## Measured: where a pass spends its time
+
+* **PCIe is the critical path.** `timeline.py` on a 9-node pass (1B layout, `wide6S`, CPU share 0.27): the copy stream is busy 1,092 ms of the 1,163 ms pass, moving 12.06 GB at 11.05 GB/s; GPU kernels are busy 881 ms (`wide6S` 704 ms, q8 70, `kfused` 48, merge 23, attention 18). Pass time is therefore (bytes that are neither resident nor on the CPU) / (PCIe + CPU throughput) plus about 0.07 s. Choosing which matrices are resident or which rows the CPU takes cannot change that total; only more VRAM for weights, faster PCIe or a faster CPU share can.
+* **CPU memory traffic slows the copy engine.** Host-to-device copies reach 11.35 to 11.79 GB/s alone and 9.04 GB/s while 12 threads stream system RAM (`pcie_load` test; DDR4 at 2667 MT/s, the CPU's maximum, dual channel). In a pass the CPU share reads about 6 GB/s, and the copy engine averages 11.05 GB/s. A CPU weight format larger than IQ2_XXS (such as the 4-bit expansion above) would cost PCIe throughput.
+* **The GPU runs at full clock** (1,455 MHz SM, 4,001 MHz memory, not throttled) during passes.
+* **More VRAM headroom changes nothing measurable.** Free VRAM after a full cycle reads 0 MB; leaving 200 MB more unallocated gave the same 9-node pass time (1.137 vs 1.132 s), so nothing is being paged.
+* **The draft's GEMVs stream at 81 to 90 GB/s back to back** (one matrix at a time: `ffn_gate` 86.9, output head 89.8 GB/s), against 67 GB/s for a whole draft token. The remaining 2.6 ms of each 12 ms token is the ~115 small kernels (norms, RoPE, attention, adds) and the gaps between kernels. A 32-values-per-lane single-column variant was slower (13.4 to 18.5 ms per token).
+* **Value-sized trees** (`GpuDraft.tree_adaptive`, `bench_spec.py --adapt 2.0`: add the best candidate while its draft path probability times the worth of a token exceeds the measured pass-time step plus 12 ms of drafting) measured 4.937 against 4.905 for fixed 12-node trees in back-to-back runs, within noise. The story prompt stays at 4.12 tokens per pass with any tree shape.
+* **GPU kernel variants:** replicating the grid table so each row of a warp reads its own banks gained 1 to 2% (not kept); a register prefetch of the next weight stage made `wide5L` slower.
+
 ## Measured: the remaining walls
 
 * **PCIe is at its ceiling.** `bench_pcie.py`: pinned host to device through the copy engine gives 11.2 to 11.7 GB/s for 4 to 64 MB chunks, with one stream or two. GPU threads reading mapped host memory directly reach only 6.2 GB/s. Both at once drop to 7.8 GB/s.

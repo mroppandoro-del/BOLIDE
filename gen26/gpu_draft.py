@@ -56,6 +56,7 @@ class GpuDraft:
         self.Q = dmalloc(m * E_ * 4); self.K = dmalloc(m * self.kvd * 4); self.V = dmalloc(m * self.kvd * 4)
         self.G = dmalloc(m * FF * 4); self.U = dmalloc(m * FF * 4); self.O = dmalloc(m * E_ * 4)
         self.hlog = pinned((self.nv,), np.float32)
+        self.step_s = 0.012          # measured draft time per node (1B Q4_K_M, single-column kernels)
         self.head_rows = self.nv     # draft head: score only token ids < head_rows (the rest stay -inf)
         self.hlogs = pinned((16, self.nv), np.float32)     # logits of every node in forward_nodes
         self.hX = pinned((m, E_), np.float32)
@@ -82,7 +83,7 @@ class GpuDraft:
         fn, bs = KIND[kind]
         n, rows = shape[0], rows or shape[1]
         nblk = n // 32 if kind == 'Q8_0' else n // 256
-        if cols == 1 and kind in ONE and self.one:     # single-column kernels: 4 rows per warp
+        if cols == 1 and kind in ONE and self.one:     # single-column kernels
             self.launch(fn + '_1', (-(-rows // (8 * ONE[kind])), 1, 1), 256, [self.w[name], x, y, I(nblk), I(rows), I(cols), I(ldx), I(ldy)])
             return
         self.launch(fn, (-(-rows // (8 * GR)), -(-cols // 8), 1), 256, [self.w[name], x, y, I(nblk), I(rows), I(cols), I(ldx), I(ldy)])
@@ -221,6 +222,29 @@ class GpuDraft:
             nv, _, s, par = heapq.heappop(heap)
             nodes.append((s, par)); idx = len(nodes); paths[idx] = paths[par] + [s]
             if len(nodes) < budget: push(self.sync(seq + paths[idx]), idx, -nv)
+        return [t for t, _ in nodes], [p for _, p in nodes]
+
+    def tree_adaptive(self, seq, max_nodes, node_cost, tok_s, k=3, min_nodes=1):
+        """Best-first tree sized by value: the next best candidate (draft path probability p) joins only while
+        p * tok_s >= node_cost[n] + draft cost, where node_cost[n] is the measured verify-time step from n to
+        n+1 tree nodes (root included) and tok_s the time one committed token is worth."""
+        import heapq, itertools
+        tie = itertools.count()
+        def push(lg, par, P):
+            z = lg.astype(np.float64); z = np.exp(z - z.max()); z /= z.sum()
+            t = int(np.argmax(lg))
+            top = np.argpartition(-z, k)[:k]
+            for s in [t] + [int(s) for s in top[np.argsort(-z[top], kind='stable')] if int(s) != t][:k - 1]:
+                heapq.heappush(heap, (-P * z[s], next(tie), s, par))
+        heap, nodes, paths = [], [], {0: []}
+        push(self.sync(seq), 0, 1.0)
+        while len(nodes) < max_nodes and heap:
+            nv, _, s, par = heap[0]
+            n = len(nodes) + 1                       # tree size now (root included)
+            if len(nodes) >= min_nodes and -nv * tok_s < node_cost(n) + self.step_s: break
+            heapq.heappop(heap)
+            nodes.append((s, par)); idx = len(nodes); paths[idx] = paths[par] + [s]
+            if len(nodes) < max_nodes: push(self.sync(seq + paths[idx]), idx, -nv)
         return [t for t, _ in nodes], [p for _, p in nodes]
 
     def tree_best_batched(self, seq, budget, k=3, m=3, temp=1.0):

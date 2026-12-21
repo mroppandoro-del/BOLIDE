@@ -15,6 +15,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / 'gen23'), str(HERE.parent / '.deps')]
 PROMPTS = ('story', 'code', 'explain', 'qa')
+TOK_S = 0.25      # seconds one committed token is worth (about pass time / tokens per pass)
 # measured verify pass time (s) vs tree nodes incl. root: 1B Q4_K_M layout, cpu_frac 0.27, 16 share threads
 # (9, 10, 13: aligned act layout; the others from the run before it)
 PASS = {1: 1.12, 5: 1.10, 9: 1.137, 10: 1.153, 11: 1.274, 12: 1.286, 13: 1.388, 17: 2.85, 25: 3.02}
@@ -34,6 +35,10 @@ def policy(draft, spec):
     if kind == 'best':
         B, k = int(a[0]), int(a[1]); t = float(a[2]) if len(a) > 2 else 1.0
         return lambda seq: draft.tree_best(seq, B, k=k, temp=t)
+    if kind == 'adapt':        # adapt:MAX:k:scale  (scale multiplies the time a token is worth)
+        M, k, sc = int(a[0]), int(a[1]), float(a[2])
+        cost = lambda n: pass_time(n + 1) - pass_time(n)
+        return lambda seq: draft.tree_adaptive(seq, M, cost, TOK_S * sc, k=k)
     if kind == 'bestb':
         B, k, m = int(a[0]), int(a[1]), int(a[2])
         return lambda seq: draft.tree_best_batched(seq, B, k=k, m=m)
