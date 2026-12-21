@@ -48,7 +48,8 @@ __device__ __forceinline__ float g_expf(float x) {
 // Writes h (f32, scratch), q8_K blocks [col][b][292], xa [col][b][k][j] int32, xd [col][b], xb [col][b][16].
 extern "C" __global__ void q8_rows(const float* __restrict__ X, const float* __restrict__ W, int mode, float eps, int n,
                                    float* __restrict__ H, u8* __restrict__ q8, int* __restrict__ xa,
-                                   float* __restrict__ xd, int* __restrict__ xb) {
+                                   float* __restrict__ xd, int* __restrict__ xb, u8* __restrict__ act) {
+    // act (optional, mapped host memory): the CPU kernel's layout, block-major act[b][col][292] with qs ^ 0x80
     const int col = blockIdx.x, tid = threadIdx.x;
     const float* x = X + (size_t)col * n;
     float* h = H + (size_t)col * n;
@@ -111,16 +112,20 @@ extern "C" __global__ void q8_rows(const float* __restrict__ X, const float* __r
         }
         __syncwarp();
         for (int t = 0; t < 8; ++t) qb[4 + lane * 8 + t] = (u8)s_qs[warp][lane * 8 + t];
+        u8* ab = act ? act + ((size_t)b * gridDim.x + col) * 292 : (u8*)0;
+        if (ab) for (int t = 0; t < 8; ++t) ab[4 + lane * 8 + t] = (u8)s_qs[warp][lane * 8 + t] ^ 0x80;
         if (lane < 16) {
             int s = 0;
             for (int i = 0; i < 16; ++i) s += s_qs[warp][lane * 16 + i];
             short s16 = (short)s;
             qb[260 + 2 * lane] = (u8)(s16 & 0xff); qb[261 + 2 * lane] = (u8)((s16 >> 8) & 0xff);
+            if (ab) { ab[260 + 2 * lane] = (u8)(s16 & 0xff); ab[261 + 2 * lane] = (u8)((s16 >> 8) & 0xff); }
             xb[((size_t)col * nb + b) * 16 + lane] = s;
         }
         if (lane == 0) {
             u32 db = fb(d);
             qb[0] = db & 0xff; qb[1] = (db >> 8) & 0xff; qb[2] = (db >> 16) & 0xff; qb[3] = db >> 24;
+            if (ab) { ab[0] = db & 0xff; ab[1] = (db >> 8) & 0xff; ab[2] = (db >> 16) & 0xff; ab[3] = db >> 24; }
             xd[(size_t)col * nb + b] = d;
         }
         // xa [col][b][k][j]: word k of group j = bytes j*32 + 4k .. +3

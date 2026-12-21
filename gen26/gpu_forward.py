@@ -60,6 +60,9 @@ class GpuForward:
         w = e.norm_w('output_norm.weight'); self.norms['output_norm.weight'] = d = dmalloc(w.nbytes)
         check(rt.cudaMemcpy(d, P(w.ctypes.data), S(w.nbytes), 1))
         self.hq8 = pinned((m, FF // 256, 292), np.uint8)
+        self.hact = pinned((m, FF // 256, 292), np.uint8)    # CPU-kernel activations (mapped host copy)
+        self.dact = dmalloc(m * (FF // 256) * 292)               # written by q8_rows in VRAM, then one coalesced copy
+        self.fixoff = np.zeros(m * (FF // 256) + 1, np.uint32); self.fixpos = np.zeros(1, np.uint16)   # q8_K never emits -128
         self.hy = {}           # pinned CPU-share outputs per matmul slot
         for s in ('q', 'k', 'v', 'o', 'gate', 'up', 'down'):
             cr = max(self.g.cpu_rows(f'blk.{l}.{"attn_" + s if s in ("q", "k", "v") else ("attn_output" if s == "o" else "ffn_" + s)}.weight')
@@ -84,7 +87,7 @@ class GpuForward:
         st = g.comp_s
         if any(crs):
             nb = n_in // 256
-            self.gl.copy(self.hq8[0], self.dq8, cols * nb * 292, st)
+            self.gl.copy(self.hact[0], self.dact, cols * nb * 292, st)
             check(rt.cudaEventRecord(self.eq, st))
         for name, s, cr in zip(names, slots, crs):
             w = e.t[name][2]; rows, rb = w.shape
@@ -113,13 +116,12 @@ class GpuForward:
             check(rt.cudaEventSynchronize(self.eq))
             t2 = T(); self.prof['wait_q8'] = self.prof.get('wait_q8', 0) + t2 - t1
             nb = n_in // 256
-            prep = Prepared(self.hq8[1].reshape(-1)[:cols * nb * 292].reshape(cols, nb, 292))
             tasks = [ShareTask(n_in, cr, e.t[name][2].ctypes.data, e.t[name][2].shape[1], self.hy[s][1].ctypes.data, cr, 0)
                      for name, s, cr in zip(names, slots, crs) if cr]
             arr = (ShareTask * len(tasks))(*tasks)
             # one call: Rust persistent pool, 32-row chunks from an atomic counter (wide.rs share_run)
-            e.lib.share_run(arr, len(tasks), 32, prep.act.ctypes.data, None, cols, prep.fixoff.ctypes.data,
-                            prep.fixpos.ctypes.data, 0, self.share_threads)
+            e.lib.share_run(arr, len(tasks), 32, self.hact[1].ctypes.data, None, cols, self.fixoff.ctypes.data,
+                            self.fixpos.ctypes.data, 0, self.share_threads)
             t3 = T(); self.prof['cpu_share'] = self.prof.get('cpu_share', 0) + t3 - t2
             key = slots[0]; self.prof['c_' + key] = self.prof.get('c_' + key, 0) + t3 - t2; self.prof['w_' + key] = self.prof.get('w_' + key, 0) + t2 - t1
             for name, s, cr in zip(names, slots, crs):
@@ -168,17 +170,17 @@ class GpuForward:
         L = e.n_layer
         for l in range(L):
             pre = f'blk.{l}.'
-            gl.q8_rows(self.dX, self.norms[pre + 'attn_norm.weight'], 1, e.eps, F, cols, self.dH, self.dq8, g.xa, g.xd, g.xb, st)
+            gl.q8_rows(self.dX, self.norms[pre + 'attn_norm.weight'], 1, e.eps, F, cols, self.dH, self.dq8, g.xa, g.xd, g.xb, st, self.dact)
             self.group(('q', 'k', 'v'), [pre + 'attn_q.weight', pre + 'attn_k.weight', pre + 'attn_v.weight'], cols, F)
             Kl = P(self.Kc.value + l * self.ctx * self.kvd * 2); Vl = P(self.Vc.value + l * self.kvd * self.ctx * 2)
             gl.rope_kv(self.Y['q'], self.Y['k'], self.Y['v'], self.dcs, d_dst, cols, e.n_head, e.n_kv, e.hd, Kl, Vl, self.ctx, st)
             gl.attn(self.Y['q'], Kl, Vl, d_flat, d_offs, cols, e.n_head, e.n_kv, e.hd, self.ctx, lpmax, scale, self.dA, st)
-            gl.q8_rows(self.dA, None, 0, e.eps, F, cols, self.dH, self.dq8, g.xa, g.xd, g.xb, st)
+            gl.q8_rows(self.dA, None, 0, e.eps, F, cols, self.dH, self.dq8, g.xa, g.xd, g.xb, st, self.dact)
             self.group(('o',), [pre + 'attn_output.weight'], cols, F)
             gl.add(self.dX, self.Y['o'], nX, st)
-            gl.q8_rows(self.dX, self.norms[pre + 'ffn_norm.weight'], 1, e.eps, F, cols, self.dH, self.dq8, g.xa, g.xd, g.xb, st)
+            gl.q8_rows(self.dX, self.norms[pre + 'ffn_norm.weight'], 1, e.eps, F, cols, self.dH, self.dq8, g.xa, g.xd, g.xb, st, self.dact)
             self.group(('gate', 'up'), [pre + 'ffn_gate.weight', pre + 'ffn_up.weight'], cols, F)
-            gl.q8_rows(self.Y['gate'], self.Y['up'], 2, e.eps, FF, cols, self.dH, self.dq8, g.xa, g.xd, g.xb, st)
+            gl.q8_rows(self.Y['gate'], self.Y['up'], 2, e.eps, FF, cols, self.dH, self.dq8, g.xa, g.xd, g.xb, st, self.dact)
             self.group(('down',), [pre + 'ffn_down.weight'], cols, FF)
             gl.add(self.dX, self.Y['down'], nX, st)
         gl.q8_rows(self.dX, self.norms['output_norm.weight'], 1, e.eps, F, cols, self.dH, self.dq8, g.xa, g.xd, g.xb, st)

@@ -22,8 +22,9 @@ class Glue:
         g = grid if isinstance(grid, tuple) else (grid, 1, 1)
         check(cu.cuLaunchKernel(self.f(name), g[0], g[1], g[2], block, 1, 1, shared, stream, prm, None), name)
 
-    def q8_rows(self, X, W, mode, eps, n, cols, H, q8, xa, xd, xb, stream=None):
-        self.launch('q8_rows', cols, 256, [X, W if W is not None else P(0), I(mode), F(eps), I(n), H, q8, xa, xd, xb], stream)
+    def q8_rows(self, X, W, mode, eps, n, cols, H, q8, xa, xd, xb, stream=None, act=None):
+        self.launch('q8_rows', cols, 256, [X, W if W is not None else P(0), I(mode), F(eps), I(n), H, q8, xa, xd, xb,
+                                           act if act is not None else P(0)], stream)
 
     def rope_kv(self, Q, Kn, Vn, cs, dst, cols, n_head, n_kv, hd, Kc, Vc, ctx, stream=None):
         self.launch('rope_kv', cols, 256, [Q, Kn, Vn, cs, dst, I(n_head), I(n_kv), I(hd), Kc, Vc, I(ctx)], stream)
