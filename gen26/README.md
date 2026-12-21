@@ -137,7 +137,8 @@ How the geometric mean moved (same prompts, same draft model, depth 8; every run
 | + persistent Rust worker pool for the CPU rows (`share_run`, 16 threads, 32-row chunks from an atomic counter), wide exact Q5_K output kernel, CPU share 0.27 | 4.297 |
 | + 200 MB more 70B weights resident in VRAM (smaller safety margin; about 70 MB stays free) | 4.333 |
 | + Llama 3.2 1B Q4_K_M draft instead of the 3B (14 ms per token instead of 29; 1.1 GB more 70B weights resident) | 4.685 |
-| + **best-first draft trees** (9 nodes chosen by path probability, `--budget 9 --ksib 3 --best`) and single-column draft kernels (12.0 ms per token) | **4.815** |
+| + best-first draft trees (9 nodes chosen by path probability, `--budget 9 --ksib 3 --best`) and single-column draft kernels (12.0 ms per token) | 4.815 |
+| + **`wide6S` IQ2 kernel** (sign masks by ALU, 12 to 14% faster), 12-node best-first trees, CPU share by pass width (`--budget 12 --wide-frac '{"11":0.24,"13":0.22,"15":0.19}'`) | **4.944** |
 
 \* Measured from the console log; its result file was overwritten by a later run.
 
@@ -234,6 +235,23 @@ Best-first trees commit 8 to 13% more tokens per pass than the chain (128 tokens
 * A truncated draft head (score only token ids below N, `head_rows`): N = 100,256 leaves acceptance unchanged and saves about 4 ms per pass (4.29); N = 65,536 already loses acceptance (4.06), because token-id order is a poor frequency proxy.
 * Temperature on the draft probabilities used for ranking: 0.8 gives 4.31, 1.3 gives 4.22, 1.8 gives 3.63; 1.0 stays (0.8 is within the noise of this suite).
 * What if extra nodes were free (`sim_tree.py --flat 33`): best-first trees of 16 nodes would reach 4.98 (+16%) even with their longer sequential drafting (0.24 to 0.27 s per pass). That is the value of making the per-column IQ2 products cheaper on the CPU and the GPU.
+
+## Measured: a faster exact GPU product and wider trees
+
+**Where the GPU IQ2 kernel spends its time.** On one real 70B matrix (`blk.13.ffn_up`, 7,552 x 8,192), `wide5L` takes the same 0.83 ms at 1 and at 5 columns (about 19 GB/s of IQ2), roughly 4x more than its instruction count needs, so at low widths it is not instruction-bound. A register prefetch of the next shared-memory stage made it slower (register pressure), so VRAM latency is not the limit either. A timing-only variant without the two shared-memory table lookups per 32-weight group (grid entry and sign mask; wrong values) ran 23% faster at 9 columns and 17% faster at 16: 32 threads reading random entries of one table cause bank conflicts.
+
+**`wide6S`: sign masks by ALU (`wide.cu`).** IQ2_XXS's sign table is `ksigns[b] = b | parity(b) << 7`, so the 4 sign bits a thread needs expand to byte masks with `((s4 * 0x00204081) & 0x01010101) * 0xFF`; only the grid entry still comes from shared memory. Integer lanes and float order are unchanged, the outputs are bit-identical (checked per matrix and by `test_engine.py all --draftmode`). Per matrix: 9 columns 1.06 to 0.91 ms (2-row tiles) and 0.99 to 0.88 ms (4-row tiles), 13 columns 1.30 to 1.13 ms, 16 columns 1.43 to 1.30 ms. It replaces `wide5L` in the engine (`GpuIQ2.iq2_kernel`). Also tried: one thread per full 8-byte grid entry (two lanes per thread, one 64-bit lookup and one decode for both, `wide7L`): exact, but equal at 9 columns and much slower at 16, where the doubled accumulators no longer fit in registers.
+
+**A CPU share by pass width.** The faster GPU product can take more rows at larger widths, where the CPU share is compute-bound. Loading with a base share of 0.14 and choosing the share per pass (`eng.cpu_frac_for`, `bench_spec.py --wide-frac`): 13 nodes 1.39 to 1.27 s (share 0.22), 16 nodes 1.69 to 1.56 s (share 0.18); 9 nodes stay at about 1.13 s with 0.27.
+
+| 1B Q4_K_M draft, all runs token-identical to stock | Story | Code | Explanation | Q&A | Geo mean |
+|---|---:|---:|---:|---:|---:|
+| 32 tokens, best-first 9 nodes (`wide6S`) | 3.076 | 5.681 | 5.974 | 5.158 | 4.817 |
+| 32 tokens, best-first 12 nodes, CPU share by width | 2.654 | 5.839 | 6.260 | 6.159 | **4.944** |
+| 128 tokens, best-first 9 nodes (`wide6S`) | 3.539 | 4.533 | 4.237 | 3.752 | 3.996 |
+| 128 tokens, best-first 12 nodes, CPU share by width | 3.306 | 4.304 | 4.437 | 4.161 | **4.026** |
+
+With 12 draft nodes Q&A commits 9.5 tokens per pass and explanation 9.25 (32 tokens); the story gains nothing from the extra nodes and loses to the longer passes (1.34 s). At 128 tokens a 13-node pass takes about 1.40 s, so the gain over 9 nodes shrinks to 0.8%. The 4.817 row is a rerun of the 4.815 configuration with the new kernel; its result file replaced the earlier one.
 
 ## Measured: the remaining walls
 

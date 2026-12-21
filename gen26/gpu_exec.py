@@ -86,6 +86,7 @@ class GpuIQ2:
         self.xa = dmalloc(max_cols * 28672); self.xd = dmalloc(max_cols * 112 * 4); self.xb = dmalloc(max_cols * 112 * 64)
         self.dy = dmalloc(max_cols * 128256 * 4)
         self.max_cols = max_cols
+        self.iq2_kernel = 'wide6S'      # wide5L with sign masks by ALU instead of a shared-memory table (exact)
         self.sched, self.raw_of = [], []
         self.prof = {'gpu_wait': 0.0, 'cpu_share': 0.0}
 
@@ -211,7 +212,7 @@ class GpuIQ2:
             # long-K few-row chunks (ffn_down) and widths of 12+ get 2-row tiles (bench_tiles.py)
             MC = min(cols, 16)
             MR, MC, RS, QB = (2, MC, 32, 4) if (nb >= 64 or MC >= 12) else (4, MC, 32, 2)
-            f = self.g.f(f'wide5L_{MR}_{MC}_{RS}_{QB}')
+            f = self.g.f(f'{self.iq2_kernel}_{MR}_{MC}_{RS}_{QB}')
             args = [P(src.value), P(self.xa.value), P(self.xd.value), P(y.value), P(self.g.lut.value), I(nb), I(nr), I(cols), I(ld)]
             prm = (P * 9)(*(c.addressof(v) for v in args))
             check(cu.cuLaunchKernel(f, -(-nr // (RS * MR)), -(-cols // ((32 // RS) * MC)), 1, 256, 1, 1, 0, stream, prm, None), 'wide5L')

@@ -63,9 +63,12 @@ if __name__ == '__main__':
     ap.add_argument('--gen', type=int, default=128)
     ap.add_argument('--draft', default=str(Path.home() / 'Downloads/draft1b/Llama-3.2-1B-Instruct-Q4_K_M.gguf'))
     ap.add_argument('--head', type=int, default=0, help='draft head scores only token ids below this')
+    ap.add_argument('--pass-table', default=None, help='JSON {nodes: seconds} merged into PASS (measured values only)')
     ap.add_argument('--flat', type=int, default=0, help='what-if: passes up to this many nodes cost the same as 9 nodes')
     ap.add_argument('policies', nargs='+')
     a = ap.parse_args()
+    if a.pass_table:
+        PASS.update({int(k): v for k, v in json.loads(a.pass_table).items()})
     if a.flat:
         for n in range(9, a.flat + 1): PASS[n] = PASS[9]
     from gpu_draft import GpuDraft

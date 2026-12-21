@@ -1,0 +1,72 @@
+{
+ "depth": 8,
+ "width": 1,
+ "min_p": 0.0,
+ "overlap": false,
+ "glue": true,
+ "gpu_draft": true,
+ "cpu_frac": 0.19,
+ "threads": 12,
+ "adaptive": false,
+ "branch": null,
+ "follow": 0,
+ "draft": "C:/Users/Admin/Downloads/draft1b/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+ "branch_p": 0.0,
+ "budget": 12,
+ "ksib": 3,
+ "best": true,
+ "temp": 1.0,
+ "wide_frac": {
+  "11": 0.24,
+  "13": 0.22,
+  "15": 0.19
+ },
+ "prompts": {
+  "story": {
+   "exact": true,
+   "tokens_per_pass": 4.12,
+   "passes": 8,
+   "predraft_hits": 0,
+   "verify_s": 1.34,
+   "mean_depth": 8.0,
+   "bolide_tps": 2.654,
+   "stock_tps": 0.543,
+   "speedup": 4.89
+  },
+  "code": {
+   "exact": true,
+   "tokens_per_pass": 8.5,
+   "passes": 4,
+   "predraft_hits": 0,
+   "verify_s": 1.286,
+   "mean_depth": 8.0,
+   "bolide_tps": 5.839,
+   "stock_tps": 0.558,
+   "speedup": 10.46
+  },
+  "explain": {
+   "exact": true,
+   "tokens_per_pass": 9.25,
+   "passes": 4,
+   "predraft_hits": 0,
+   "verify_s": 1.299,
+   "mean_depth": 8.0,
+   "bolide_tps": 6.26,
+   "stock_tps": 0.559,
+   "speedup": 11.2
+  },
+  "qa": {
+   "exact": true,
+   "tokens_per_pass": 9.5,
+   "passes": 4,
+   "predraft_hits": 0,
+   "verify_s": 1.345,
+   "mean_depth": 8.0,
+   "bolide_tps": 6.159,
+   "stock_tps": 0.568,
+   "speedup": 10.84
+  }
+ },
+ "geo_mean_tps": 4.944,
+ "all_exact": true
+}

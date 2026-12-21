@@ -44,6 +44,7 @@ BUDGET = 0
 KSIB = 2
 BEST = False
 TEMP = 1.0
+WIDE_FRAC = None
 COST = dict(t0=1.33, node=0.0575, draft=0.031)   # measured v3 + GPU draft: pass(N) ~ t0 + node*N, draft per token
 
 
@@ -65,6 +66,10 @@ def spec_stage(gen, depth, width, gpu, min_p=0.0, overlap=False, glue=False, gpu
     import llama_cpp
     dpath = Path(DRAFT) if DRAFT else Path.home() / 'Downloads/Llama-3.2-3B-Instruct-Q4_K_S.gguf'
     eng = Engine(threads=THREADS)
+    if WIDE_FRAC:      # per-width CPU share: {min_nodes: share}; the load-time base must be the smallest share
+        steps = sorted((int(k), float(v)) for k, v in WIDE_FRAC.items())
+        eng.cpu_frac_for = lambda cols, hi=gpu: next((v for k, v in reversed(steps) if cols >= k), hi)
+        gpu = min([gpu] + [v for _, v in steps]) if not isinstance(gpu, dict) else gpu
     if gpu_draft:     # the 3B draft runs on the GPU (gpu_draft.py); llama.cpp only loads its vocabulary
         eng.enable_gpu(cpu_frac=gpu, glue=True, draft_path=dpath); draft = eng.draft
         llama_cpp.llama_backend_init()
@@ -129,9 +134,9 @@ def spec_stage(gen, depth, width, gpu, min_p=0.0, overlap=False, glue=False, gpu
                              speedup=round((produced / wall) / rm['stock_tps'], 2) if rm.get('stock_tps') else None)
         print(json.dumps(dict(prompt=name, **results[name])), flush=True)
     tp = [r['bolide_tps'] for r in results.values()]
-    summary = dict(depth=depth, width=width, min_p=min_p, overlap=overlap, glue=glue or gpu_draft, gpu_draft=gpu_draft, cpu_frac=gpu, threads=THREADS, adaptive=ADAPTIVE, branch=BRANCH, follow=FOLLOW, draft=DRAFT, branch_p=BRANCH_P, budget=BUDGET, ksib=KSIB, best=BEST, temp=TEMP, prompts=results, geo_mean_tps=round(float(np.exp(np.mean(np.log(tp)))), 3),
+    summary = dict(depth=depth, width=width, min_p=min_p, overlap=overlap, glue=glue or gpu_draft, gpu_draft=gpu_draft, cpu_frac=gpu, threads=THREADS, adaptive=ADAPTIVE, branch=BRANCH, follow=FOLLOW, draft=DRAFT, branch_p=BRANCH_P, budget=BUDGET, ksib=KSIB, best=BEST, temp=TEMP, wide_frac=WIDE_FRAC, prompts=results, geo_mean_tps=round(float(np.exp(np.mean(np.log(tp)))), 3),
                    all_exact=all(r['exact'] for r in results.values()))
-    (OUT / f'bench_spec{TAG and "_g" + TAG}_d{depth}w{width}p{min_p}{"o" if overlap else ""}{"g" if glue else ""}{"D" if gpu_draft else ""}{"A" if ADAPTIVE else ""}{f"b{BRANCH}" if BRANCH else ""}{f"f{FOLLOW}" if FOLLOW else ""}{"_" + Path(DRAFT).stem if DRAFT else ""}{f"_bp{BRANCH_P}" if BRANCH_P else ""}{f"_B{BUDGET}k{KSIB}" if BUDGET else ""}{"best" if BEST else ""}{f"t{TEMP}" if TEMP != 1.0 else ""}.json').write_text(json.dumps(summary, indent=1))
+    (OUT / f'bench_spec{TAG and "_g" + TAG}_d{depth}w{width}p{min_p}{"o" if overlap else ""}{"g" if glue else ""}{"D" if gpu_draft else ""}{"A" if ADAPTIVE else ""}{f"b{BRANCH}" if BRANCH else ""}{f"f{FOLLOW}" if FOLLOW else ""}{"_" + Path(DRAFT).stem if DRAFT else ""}{f"_bp{BRANCH_P}" if BRANCH_P else ""}{f"_B{BUDGET}k{KSIB}" if BUDGET else ""}{"best" if BEST else ""}{"_wf" if WIDE_FRAC else ""}{f"t{TEMP}" if TEMP != 1.0 else ""}.json').write_text(json.dumps(summary, indent=1))
     print(json.dumps(summary))
 
 
@@ -147,6 +152,7 @@ if __name__ == '__main__':
     ap.add_argument('--minp', type=float, default=0.0)
     ap.add_argument('--overlap', action='store_true')
     ap.add_argument('--budget', type=int, default=0, help='budgeted tree: this many draft nodes by path probability (depth = max chain)')
+    ap.add_argument('--wide-frac', type=json.loads, default=None, help='per-width CPU share, e.g. {"11":0.24,"13":0.22}')
     ap.add_argument('--best', action='store_true', help='with --budget: best-first tree (any node may branch)')
     ap.add_argument('--temp', type=float, default=1.0, help='draft probability temperature for --best ranking')
     ap.add_argument('--ksib', type=int, default=2, help='sibling candidates per level for --budget')
@@ -169,5 +175,6 @@ if __name__ == '__main__':
     BUDGET = a.budget
     KSIB = a.ksib
     BEST = a.best
+    WIDE_FRAC = a.wide_frac
     TEMP = a.temp
     ref_stage(a.gen, a.only and a.only.split(',')) if a.ref else spec_stage(a.gen, a.depth, a.width, a.gpu, a.minp, a.overlap, a.glue, a.gpu_draft)
