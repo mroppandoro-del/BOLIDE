@@ -10,53 +10,58 @@
  "adaptive": false,
  "branch": null,
  "follow": 0,
- "draft": "C:\\Users\\Admin\\Downloads\\draft1b\\Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+ "draft": "C:/Users/Admin/Downloads/draft1b/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+ "branch_p": 0.0,
+ "budget": 0,
+ "ksib": 2,
+ "best": false,
+ "temp": 1.0,
  "prompts": {
   "story": {
    "exact": true,
    "tokens_per_pass": 3.67,
    "passes": 9,
    "predraft_hits": 0,
-   "verify_s": 1.163,
+   "verify_s": 1.174,
    "mean_depth": 8.0,
-   "bolide_tps": 2.851,
+   "bolide_tps": 2.868,
    "stock_tps": 0.543,
-   "speedup": 5.25
+   "speedup": 5.28
   },
   "code": {
    "exact": true,
    "tokens_per_pass": 7.2,
    "passes": 5,
    "predraft_hits": 0,
-   "verify_s": 1.161,
+   "verify_s": 1.159,
    "mean_depth": 8.0,
-   "bolide_tps": 5.609,
+   "bolide_tps": 5.707,
    "stock_tps": 0.558,
-   "speedup": 10.05
+   "speedup": 10.23
   },
   "explain": {
    "exact": true,
    "tokens_per_pass": 6.6,
    "passes": 5,
    "predraft_hits": 0,
-   "verify_s": 1.163,
+   "verify_s": 1.177,
    "mean_depth": 8.0,
-   "bolide_tps": 5.147,
+   "bolide_tps": 5.135,
    "stock_tps": 0.559,
-   "speedup": 9.21
+   "speedup": 9.19
   },
   "qa": {
    "exact": true,
    "tokens_per_pass": 7.4,
    "passes": 5,
    "predraft_hits": 0,
-   "verify_s": 1.144,
+   "verify_s": 1.17,
    "mean_depth": 8.0,
-   "bolide_tps": 5.851,
+   "bolide_tps": 5.783,
    "stock_tps": 0.568,
-   "speedup": 10.3
+   "speedup": 10.18
   }
  },
- "geo_mean_tps": 4.685,
+ "geo_mean_tps": 4.695,
  "all_exact": true
 }

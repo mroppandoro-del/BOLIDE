@@ -127,26 +127,26 @@ template <> __device__ __forceinline__ void deq8<14>(const u8* b, int lane, floa
     }
 }
 
-template <int T, int BS, int R>
+template <int T, int BS, int R, int NC = 8>
 __device__ void gemv(const u8* __restrict__ w, const float* __restrict__ x, float* __restrict__ y, int nb, int rows,
                      int cols, int ldx, int ldy) {
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int row0 = (blockIdx.x * 8 + warp) * R;
-    const int c0 = blockIdx.y * 8;
+    const int c0 = blockIdx.y * NC;
     if (row0 >= rows) return;
-    const int nc = min(8, cols - c0);
-    float acc[R][8];
+    const int nc = min(NC, cols - c0);
+    float acc[R][NC];
 #pragma unroll
     for (int r = 0; r < R; ++r)
 #pragma unroll
-        for (int c = 0; c < 8; ++c) acc[r][c] = 0.f;
+        for (int c = 0; c < NC; ++c) acc[r][c] = 0.f;
     const size_t rb = (size_t)nb * BS;
     for (int b = 0; b < nb; ++b) {
         float v[R][8];
 #pragma unroll
         for (int r = 0; r < R; ++r) deq8<T>(w + (size_t)min(row0 + r, rows - 1) * rb + (size_t)b * BS, lane, v[r]);
 #pragma unroll
-        for (int c = 0; c < 8; ++c) {
+        for (int c = 0; c < NC; ++c) {
             if (c < nc) {
                 const float4* xp = (const float4*)(x + (size_t)(c0 + c) * ldx + b * 256 + lane * 8);
                 float4 a = xp[0], bq = xp[1];
@@ -159,7 +159,7 @@ __device__ void gemv(const u8* __restrict__ w, const float* __restrict__ x, floa
 #pragma unroll
     for (int r = 0; r < R; ++r)
 #pragma unroll
-        for (int c = 0; c < 8; ++c) {
+        for (int c = 0; c < NC; ++c) {
             float a = acc[r][c];
             for (int o = 16; o; o >>= 1) a += __shfl_xor_sync(0xffffffffu, a, o);
             if (lane == 0 && c < nc && row0 + r < rows) y[(size_t)(c0 + c) * ldy + row0 + r] = a;
@@ -193,19 +193,19 @@ template <int T> __device__ __forceinline__ void deq16(const u8* b, int h, float
     }
 }
 
-template <int T, int BS, int R>
+template <int T, int BS, int R, int NC = 8>
 __device__ void gemv16(const u8* __restrict__ w, const float* __restrict__ x, float* __restrict__ y, int nb, int rows,
                        int cols, int ldx, int ldy) {
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, half = lane >> 4, h = lane & 15;
     const int row0 = (blockIdx.x * 8 + warp) * R;
-    const int c0 = blockIdx.y * 8;
+    const int c0 = blockIdx.y * NC;
     if (row0 >= rows) return;
-    const int nc = min(8, cols - c0);
-    float acc[R][8];
+    const int nc = min(NC, cols - c0);
+    float acc[R][NC];
 #pragma unroll
     for (int r = 0; r < R; ++r)
 #pragma unroll
-        for (int c = 0; c < 8; ++c) acc[r][c] = 0.f;
+        for (int c = 0; c < NC; ++c) acc[r][c] = 0.f;
     const size_t rb = (size_t)nb * BS;
     const int cc = h >> 2, o = (h & 3) * 8;
     for (int b = half; b < nb; b += 2) {
@@ -213,7 +213,7 @@ __device__ void gemv16(const u8* __restrict__ w, const float* __restrict__ x, fl
 #pragma unroll
         for (int r = 0; r < R; ++r) deq16<T>(w + (size_t)min(row0 + r, rows - 1) * rb + (size_t)b * BS, h, vl[r], vh[r]);
 #pragma unroll
-        for (int c = 0; c < 8; ++c) {
+        for (int c = 0; c < NC; ++c) {
             if (c < nc) {
                 const float* xb = x + (size_t)(c0 + c) * ldx + b * 256 + 64 * cc + o;
                 const float4* pl = (const float4*)xb; const float4* ph = (const float4*)(xb + 32);
@@ -228,7 +228,7 @@ __device__ void gemv16(const u8* __restrict__ w, const float* __restrict__ x, fl
 #pragma unroll
     for (int r = 0; r < R; ++r)
 #pragma unroll
-        for (int c = 0; c < 8; ++c) {
+        for (int c = 0; c < NC; ++c) {
             float a = acc[r][c];
             for (int sft = 16; sft; sft >>= 1) a += __shfl_xor_sync(0xffffffffu, a, sft);
             if (lane == 0 && c < nc && row0 + r < rows) y[(size_t)(c0 + c) * ldy + row0 + r] = a;
@@ -380,4 +380,12 @@ extern "C" __global__ void __launch_bounds__(256) gemv_q80(const u8* w, const fl
             for (int sft = 16; sft; sft >>= 1) a += __shfl_xor_sync(0xffffffffu, a, sft);
             if (lane == 0 && c < nc && row0 + r < rows) y[(size_t)(c0 + c) * ldy + row0 + r] = a;
         }
+}
+
+// single-column (draft decode) variants: 4 rows per warp so each activation load feeds 4 weight rows
+extern "C" __global__ void __launch_bounds__(256) gemv_q4k_1(const u8* w, const float* x, float* y, int nb, int rows, int cols, int ldx, int ldy) {
+    gemv16<12, 144, 2, 1>(w, x, y, nb, rows, cols, ldx, ldy);
+}
+extern "C" __global__ void __launch_bounds__(256) gemv_q6k_1(const u8* w, const float* x, float* y, int nb, int rows, int cols, int ldx, int ldy) {
+    gemv<14, 210, 2, 1>(w, x, y, nb, rows, cols, ldx, ldy);
 }

@@ -15,21 +15,24 @@ PROMPTS = {
     'qa': 'Question: Why is the sky blue?\nAnswer:',
 }
 OUT = HERE / 'results'
+TAG = ''          # '' for the 32-token suite, f'{gen}' otherwise (separate reference files)
 
 
-def ref_stage(gen):
-    rows = {}
+def ref_stage(gen, only=None):
+    old = OUT / f'bench_ref{TAG}.json'
+    rows = json.loads(old.read_text()) if (only and old.exists()) else {}
     for name, prompt in PROMPTS.items():
-        f = OUT / f'ref_{name}.npz'
+        if only and name not in only: continue
+        f = OUT / f'ref{TAG}_{name}.npz'
         t0 = time.perf_counter()
         r = subprocess.run([sys.executable, str(HERE / 'ref_llama.py'), '--prompt', prompt, '--gen', str(gen), '--out', str(f)],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding='utf-8', env=dict(__import__('os').environ, PYTHONIOENCODING='utf-8'))
         line = [l for l in r.stdout.splitlines() if 'decode steps in' in l][-1]
         secs = float(line.rsplit('in ', 1)[1].rstrip('s'))
         steps = int(line.split(' decode steps')[0].rsplit(' ', 1)[1])
         rows[name] = dict(stock_s=secs, steps=steps, stock_tps=round(steps / secs, 3))
         print(json.dumps(dict(prompt=name, **rows[name])), flush=True)
-    (OUT / 'bench_ref.json').write_text(json.dumps(rows, indent=1))
+    (OUT / f'bench_ref{TAG}.json').write_text(json.dumps(rows, indent=1))
 
 
 ADAPTIVE = False
@@ -37,6 +40,10 @@ BRANCH = None
 FOLLOW = 0
 DRAFT = None
 BRANCH_P = 0.0
+BUDGET = 0
+KSIB = 2
+BEST = False
+TEMP = 1.0
 COST = dict(t0=1.33, node=0.0575, draft=0.031)   # measured v3 + GPU draft: pass(N) ~ t0 + node*N, draft per token
 
 
@@ -68,9 +75,9 @@ def spec_stage(gen, depth, width, gpu, min_p=0.0, overlap=False, glue=False, gpu
         eng.enable_gpu(cpu_frac=gpu, glue=glue)
         vocab = llama_cpp.llama_model_get_vocab(draft.model)
     results = {}
-    ref_meta = json.loads((OUT / 'bench_ref.json').read_text()) if (OUT / 'bench_ref.json').exists() else {}
+    ref_meta = json.loads((OUT / f'bench_ref{TAG}.json').read_text()) if (OUT / f'bench_ref{TAG}.json').exists() else {}
     for name, prompt in PROMPTS.items():
-        ref = np.load(OUT / f'ref_{name}.npz')
+        ref = np.load(OUT / f'ref{TAG}_{name}.npz')
         want = [int(t) for t in ref['tokens'][int(ref['n_prompt']):]]
         buf = (llama_cpp.llama_token * 1024)()
         n = llama_cpp.llama_tokenize(vocab, prompt.encode(), len(prompt.encode()), buf, 1024, True, False)
@@ -92,6 +99,8 @@ def spec_stage(gen, depth, width, gpu, min_p=0.0, overlap=False, glue=False, gpu
                 d_use = max(5, min(depth, passes[-1] - 1 + FOLLOW))
             depths.append(d_use)
             if pre is not None and pre[0] == seq: dt, dp = pre[1], pre[2]; hits += 1
+            elif BUDGET and BEST: dt, dp = draft.tree_best(seq, BUDGET, k=KSIB, temp=TEMP)
+            elif BUDGET: dt, dp = draft.tree_budget(seq, BUDGET, dmax=d_use, ksib=KSIB)
             else: dt, dp = draft.tree(seq, d_use, width, min_p, branch=BRANCH, branch_p=BRANCH_P) if (BRANCH or BRANCH_P) else draft.tree(seq, d_use, width, min_p)
             tokens, parents = [nxt] + dt, [-1] + dp
             pre, worker, box = None, None, {}
@@ -120,15 +129,16 @@ def spec_stage(gen, depth, width, gpu, min_p=0.0, overlap=False, glue=False, gpu
                              speedup=round((produced / wall) / rm['stock_tps'], 2) if rm.get('stock_tps') else None)
         print(json.dumps(dict(prompt=name, **results[name])), flush=True)
     tp = [r['bolide_tps'] for r in results.values()]
-    summary = dict(depth=depth, width=width, min_p=min_p, overlap=overlap, glue=glue or gpu_draft, gpu_draft=gpu_draft, cpu_frac=gpu, threads=THREADS, adaptive=ADAPTIVE, branch=BRANCH, follow=FOLLOW, draft=DRAFT, branch_p=BRANCH_P, prompts=results, geo_mean_tps=round(float(np.exp(np.mean(np.log(tp)))), 3),
+    summary = dict(depth=depth, width=width, min_p=min_p, overlap=overlap, glue=glue or gpu_draft, gpu_draft=gpu_draft, cpu_frac=gpu, threads=THREADS, adaptive=ADAPTIVE, branch=BRANCH, follow=FOLLOW, draft=DRAFT, branch_p=BRANCH_P, budget=BUDGET, ksib=KSIB, best=BEST, temp=TEMP, prompts=results, geo_mean_tps=round(float(np.exp(np.mean(np.log(tp)))), 3),
                    all_exact=all(r['exact'] for r in results.values()))
-    (OUT / f'bench_spec_d{depth}w{width}p{min_p}{"o" if overlap else ""}{"g" if glue else ""}{"D" if gpu_draft else ""}{"A" if ADAPTIVE else ""}{f"b{BRANCH}" if BRANCH else ""}{f"f{FOLLOW}" if FOLLOW else ""}{"_" + Path(DRAFT).stem if DRAFT else ""}{f"_bp{BRANCH_P}" if BRANCH_P else ""}.json').write_text(json.dumps(summary, indent=1))
+    (OUT / f'bench_spec{TAG and "_g" + TAG}_d{depth}w{width}p{min_p}{"o" if overlap else ""}{"g" if glue else ""}{"D" if gpu_draft else ""}{"A" if ADAPTIVE else ""}{f"b{BRANCH}" if BRANCH else ""}{f"f{FOLLOW}" if FOLLOW else ""}{"_" + Path(DRAFT).stem if DRAFT else ""}{f"_bp{BRANCH_P}" if BRANCH_P else ""}{f"_B{BUDGET}k{KSIB}" if BUDGET else ""}{"best" if BEST else ""}{f"t{TEMP}" if TEMP != 1.0 else ""}.json').write_text(json.dumps(summary, indent=1))
     print(json.dumps(summary))
 
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('--ref', action='store_true')
+    ap.add_argument('--only', default=None, help='with --ref: comma list of prompts to (re)run, merged into the saved timings')
     ap.add_argument('--gen', type=int, default=32)
     ap.add_argument('--depth', type=int, default=8)
     ap.add_argument('--width', type=int, default=1)
@@ -136,6 +146,10 @@ if __name__ == '__main__':
                     help='CPU share of IQ2 rows: a number, or JSON per matmul type')
     ap.add_argument('--minp', type=float, default=0.0)
     ap.add_argument('--overlap', action='store_true')
+    ap.add_argument('--budget', type=int, default=0, help='budgeted tree: this many draft nodes by path probability (depth = max chain)')
+    ap.add_argument('--best', action='store_true', help='with --budget: best-first tree (any node may branch)')
+    ap.add_argument('--temp', type=float, default=1.0, help='draft probability temperature for --best ranking')
+    ap.add_argument('--ksib', type=int, default=2, help='sibling candidates per level for --budget')
     ap.add_argument('--branch-p', type=float, default=0.0, help='add the runner-up sibling where the draft top-1 prob < this')
     ap.add_argument('--draft', default=None, help='draft GGUF path (same tokenizer); default: the 3B Q4_K_S')
     ap.add_argument('--follow', type=int, default=0, help='next depth = last accepted drafts + FOLLOW (5..depth)')
@@ -145,10 +159,15 @@ if __name__ == '__main__':
     ap.add_argument('--glue', action='store_true', help='v3 pipeline: GPU-resident forward (gpu_forward.py)')
     ap.add_argument('--gpu-draft', action='store_true', help='run the 3B draft on the GPU (gpu_draft.py); implies --glue')
     a = ap.parse_args()
+    TAG = '' if a.gen == 32 else str(a.gen)
     THREADS = a.threads
     ADAPTIVE = a.adaptive
     BRANCH = a.branch
     FOLLOW = a.follow
     DRAFT = a.draft
     BRANCH_P = a.branch_p
-    ref_stage(a.gen) if a.ref else spec_stage(a.gen, a.depth, a.width, a.gpu, a.minp, a.overlap, a.glue, a.gpu_draft)
+    BUDGET = a.budget
+    KSIB = a.ksib
+    BEST = a.best
+    TEMP = a.temp
+    ref_stage(a.gen, a.only and a.only.split(',')) if a.ref else spec_stage(a.gen, a.depth, a.width, a.gpu, a.minp, a.overlap, a.glue, a.gpu_draft)

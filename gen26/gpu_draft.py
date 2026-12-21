@@ -17,6 +17,7 @@ from wide_tools import ROOT
 
 F = c.c_float
 GR = 2   # rows per warp in draft.cu gemv (#define GR)
+ONE = {'Q4_K': 2, 'Q6_K': 2}   # single-column kernels: rows per warp (draft.cu gemv_*_1)
 KIND = {'Q8_0': ('gemv_q80', 34), 'Q4_K': ('gemv_q4k', 144), 'Q5_K': ('gemv_q5k', 176), 'Q6_K': ('gemv_q6k', 210)}
 
 
@@ -61,6 +62,7 @@ class GpuDraft:
         self._rope = {}
         self.n_past = 0
         self.cache = []
+        self.one = True
 
     def f(self, name):
         if name not in self.fns: self.fns[name] = ptr(cu.cuModuleGetFunction, self.mod, name.encode())
@@ -77,6 +79,9 @@ class GpuDraft:
         fn, bs = KIND[kind]
         n, rows = shape
         nblk = n // 32 if kind == 'Q8_0' else n // 256
+        if cols == 1 and kind in ONE and self.one:     # single-column kernels: 4 rows per warp
+            self.launch(fn + '_1', (-(-rows // (8 * ONE[kind])), 1, 1), 256, [self.w[name], x, y, I(nblk), I(rows), I(cols), I(ldx), I(ldy)])
+            return
         self.launch(fn, (-(-rows // (8 * GR)), -(-cols // 8), 1), 256, [self.w[name], x, y, I(nblk), I(rows), I(cols), I(ldx), I(ldy)])
 
     def rope_table(self, p):
@@ -147,6 +152,55 @@ class GpuDraft:
         while n < len(seq):
             chunk = seq[n:n + self.max_cols]; lg = self._forward(chunk); self.cache += chunk; n += len(chunk)
         return lg
+
+    def tree_budget(self, seq, budget, dmax=16, ksib=2):
+        """Budgeted tree: the `budget` draft nodes with the highest path probability under the draft.
+        The draft extends its top-1 chain; each level also offers its next `ksib` tokens as leaf
+        siblings. A node's value is the draft probability of reaching it (product along its path);
+        the top-`budget` values always form a chain prefix plus siblings hanging off that prefix.
+        The chain stops early once its value can no longer make the top `budget`."""
+        lg = self.sync(seq).copy()
+        chain, sibs, P = [], [], 1.0
+        for d in range(dmax):
+            z = lg.astype(np.float64); z = np.exp(z - z.max()); z /= z.sum()
+            t = int(np.argmax(lg))
+            cand = np.argpartition(-z, ksib + 1)[:ksib + 1]
+            cand = [int(s) for s in cand[np.argsort(-z[cand], kind='stable')] if int(s) != t][:ksib]
+            sibs += [(P * z[s], d, s) for s in cand]
+            P *= z[t]; chain.append((P, d, t))
+            if sum(v > P for v, _, _ in chain[:-1] + sibs) >= budget: break
+            if d < dmax - 1: lg = self._forward([t]).copy(); self.cache.append(t)
+        pick = sorted(chain + sibs, key=lambda x: (-x[0], x[1]))[:budget]
+        depth = 0                                   # chain prefix actually selected
+        while depth < len(chain) and chain[depth] in pick: depth += 1
+        keep_s = {(d, s) for v, d, s in pick if (v, d, s) in sibs and d <= depth}
+        tokens, parents, cidx = [], [], [0]          # cidx[d] = index of the chain node feeding level d
+        for d in range(depth + 1):
+            par = cidx[d]
+            if d < depth:
+                tokens.append(chain[d][2]); parents.append(par); cidx.append(len(tokens))
+            for v, dd, s in sibs:
+                if dd == d and (d, s) in keep_s: tokens.append(s); parents.append(par)
+        return tokens, parents
+
+    def tree_best(self, seq, budget, k=3, temp=1.0):
+        """Best-first tree: repeatedly add the candidate token with the highest path probability under the
+        draft (probabilities raised to 1/temp), then run the draft on it to offer its top-k children.
+        Any node can grow a subtree; the draft cache is re-synced to the branch being expanded."""
+        import heapq
+        def push(lg, par, P):
+            z = lg.astype(np.float64) / temp; z = np.exp(z - z.max()); z /= z.sum()
+            t = int(np.argmax(lg))
+            top = np.argpartition(-z, k)[:k] if k < z.size else np.arange(z.size)
+            for s in [t] + [int(s) for s in top[np.argsort(-z[top], kind='stable')] if int(s) != t][:k - 1]:
+                heapq.heappush(heap, (-P * z[s], next(tie), s, par))
+        heap, nodes, paths, tie = [], [], {0: []}, __import__('itertools').count()
+        push(self.sync(seq), 0, 1.0)
+        while len(nodes) < budget and heap:
+            nv, _, s, par = heapq.heappop(heap)
+            nodes.append((s, par)); idx = len(nodes); paths[idx] = paths[par] + [s]
+            if len(nodes) < budget: push(self.sync(seq + paths[idx]), idx, -nv)
+        return [t for t, _ in nodes], [p for _, p in nodes]
 
     def tree(self, seq, depth, width, min_p=0.0, min_depth=2, branch=None, branch_p=0.0, max_sib=3):
         """Same contract as spec.Draft.tree; with `branch`, only the first `branch` levels get siblings;

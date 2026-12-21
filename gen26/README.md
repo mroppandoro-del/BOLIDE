@@ -136,7 +136,8 @@ How the geometric mean moved (same prompts, same draft model, depth 8; every run
 | + fused K-quant kernels (`kfused`: Q2_K/Q4_K decoded from raw blocks in registers), norm squares staged in shared memory, CPU share 0.22 | 3.961 |
 | + persistent Rust worker pool for the CPU rows (`share_run`, 16 threads, 32-row chunks from an atomic counter), wide exact Q5_K output kernel, CPU share 0.27 | 4.297 |
 | + 200 MB more 70B weights resident in VRAM (smaller safety margin; about 70 MB stays free) | 4.333 |
-| + **Llama 3.2 1B Q4_K_M draft** instead of the 3B (14 ms per token instead of 29; 1.1 GB more 70B weights resident) | **4.685** |
+| + Llama 3.2 1B Q4_K_M draft instead of the 3B (14 ms per token instead of 29; 1.1 GB more 70B weights resident) | 4.685 |
+| + **best-first draft trees** (9 nodes chosen by path probability, `--budget 9 --ksib 3 --best`) and single-column draft kernels (12.0 ms per token) | **4.815** |
 
 \* Measured from the console log; its result file was overwritten by a later run.
 
@@ -193,6 +194,38 @@ Also tried: a CPU kernel on a pre-expanded 4-bit format of the CPU's rows (one `
 
 The Q8_0 draft runs at 15.8 ms per token after `gemv_q80` was restructured (4 lanes per block, 2-byte loads; the first version took 37 ms). It accepts more on the explanation (8.0 tokens per pass) but far fewer on the story (2.54), and leaves less VRAM for the 70B, so Q4_K_M stays the default. All token-identical to stock. With the 1B Q4_K_M, depth 7 gives 4.007, depth 9 4.551, depth 10 4.204 and depth 12 4.068, because passes beyond 9 nodes push the CPU share up. CPU share 0.22/0.25/0.27/0.30 gives 1.191/1.154/1.136/1.131 s per 9-node pass, so 0.27 stays. Adding the runner-up as a sibling only where the draft's top-1 probability is below p (`--branch-p`, at most 3 siblings) gives 4.493 at p=0.5 (story acceptance rises from 3.67 to 4.12 tokens per pass, but the extra nodes cost as much) and 4.579 at p=0.3. Pre-drafting during verification (`--overlap`) with the 1B gives 4.539: it hits on 0 to 2 of 5 to 9 passes and slows each pass by about 0.05 s.
 
+## Measured: the node budget, best-first trees and a faster draft
+
+**What one more tree node costs.** Verify pass time against tree size (root included), 1B layout, CPU share 0.27, short context (`results` from the profiler runs; best of 3 to 4 passes):
+
+| Nodes | 1 | 5 | 9 | 10 | 11 | 12 | 13 | 17 | 25 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Pass (s) | 1.12 | 1.10 | 1.14 | 1.15 | 1.27 | 1.29 | 1.41 | 2.85 | 3.02 |
+
+Up to about 9 nodes a pass is bandwidth-bound and extra nodes are almost free. From 10 nodes on, the CPU share becomes compute-bound (its time grows about 10% per column), and lowering the CPU share only moves the wait to the PCIe stream. At 17 nodes the IQ2 product needs a second column tile on the GPU. The usable node budget is therefore about 9 to 10 per pass.
+
+**A replay simulator (`sim_tree.py`).** Because BOLIDE's output equals stock greedy decoding, the tokens a pass accepts from any draft tree are fixed by the stored reference continuation: the longest tree path that matches it. `sim_tree.py` runs only the GPU draft, replays a tree policy against the reference, and counts the exact passes and nodes; time is modelled from the pass table above plus the measured draft time. It ranks policies in minutes without running the 70B. Winners are then confirmed with `bench_spec.py`.
+
+**A 128-token suite.** At 32 tokens one extra pass moves a prompt by about 20%, which can hide real differences. `bench_spec.py --ref --gen 128` stores separate 128-token stock references (`results/ref128_*.npz`, stock 0.585 to 0.595 t/s), and `--gen 128` benchmarks against them.
+
+**Best-first trees (`GpuDraft.tree_best`, `--budget B --ksib K --best`).** The tree is grown one node at a time: the candidate token with the highest draft path probability (product of draft probabilities from the root) joins the tree, then the draft runs on it and offers its top-K children. Any node can grow a subtree, so the tree goes deep where the draft is confident and branches where it is not; the draft cache re-syncs to whichever branch it extends. `--budget B` without `--best` keeps the chain and adds leaf siblings only (`tree_budget`).
+
+**Single-column draft kernels (`gemv_q4k_1`, `gemv_q6k_1`).** Draft decoding multiplies one column, but the draft GEMV kernels were laid out for up to 8 columns. The single-column versions (2 rows per warp, more warps in flight) take the 1B draft from 15.2 to 12.0 ms per token, with logits bit-identical to the 8-column kernels (`max |diff| = 0` on 30 tokens). The draft only proposes tokens, so this changes speed, not outputs.
+
+| 1B Q4_K_M draft, CPU share 0.27 (all runs token-identical to stock) | Story | Code | Explanation | Q&A | Geo mean |
+|---|---:|---:|---:|---:|---:|
+| 32 tokens, chain depth 8 | 2.868 | 5.707 | 5.135 | 5.783 | 4.695 |
+| 32 tokens, best-first 9 nodes, top-3 children | 3.036 | 5.802 | 6.066 | 5.029 | **4.815** |
+| 128 tokens, chain depth 8, old draft kernels* | 3.308 | 4.166 | 4.356 | 3.559 | 3.823 |
+| 128 tokens, chain depth 8 | 3.356 | 4.229 | 4.487 | 3.602 | 3.892 |
+| 128 tokens, best-first 9 nodes, top-3 children | 3.463 | 4.498 | 4.228 | 3.681 | **3.946** |
+
+\* From the console log; the result file was overwritten by the rerun with the new kernels. The 32-token chain row (4.695) is a rerun of the 4.685 configuration with the new draft kernels.
+
+Best-first trees commit 8 to 13% more tokens per pass than the chain (128 tokens: story 5.00 vs 4.41, code 6.38 vs 5.54, Q&A 5.38 vs 4.78), but their 10-node passes cost about 0.08 s more, so the net gain is 2.6 to 3%. With 9 nodes in total (`--budget 8`) the simulator predicts only +0.6%. Longer generations run slower than the 32-token suite because acceptance is lower on later text and attention grows with context (a 9-node pass at about 150 tokens of context takes 1.20 s instead of 1.14).
+
+**The CPU kernel and the clock.** Single-thread, the wide IQ2 kernel costs about 25 ns of decode per 256-weight row-block plus about 4.5 ns per column, the same with 32 cache-resident rows as with 1,024 streamed rows, so it is compute-bound, not memory-bound. A register-only AVX2 tile with the same three instructions per 32-weight product (`maddubs`, `madd`, `add`) runs only about 20% faster, so the kernel is close to what this core does with AVX2. Measured clocks: 3.58 GHz on one core and about 3.45 GHz on eight cores under AVX2 load, with the Windows power plan's processor boost mode set to "Efficient Enabled". The E-2286M is rated up to 5.0 GHz. Whether a more aggressive boost mode raises the sustained clock within the laptop's power limit has not been measured; changing it is a system setting left to the owner.
+
 ## Measured: the remaining walls
 
 * **PCIe is at its ceiling.** `bench_pcie.py`: pinned host to device through the copy engine gives 11.2 to 11.7 GB/s for 4 to 64 MB chunks, with one stream or two. GPU threads reading mapped host memory directly reach only 6.2 GB/s. Both at once drop to 7.8 GB/s.
@@ -207,7 +240,13 @@ The Q8_0 draft runs at 15.8 ms per token after `gemv_q80` was restructured (4 la
 
 A 9-node pass moves about 19 GB through two paths running near their measured limits: PCIe at about 11.4 GB/s and the CPU share at about 7 GB/s. That puts the pass near 1.2 s. With the 3B draft, a pass commits 4.1 (story) to 8.0 (explanation) tokens. The levers left are a draft that agrees with the 70B more often, which needs another model file, and fewer bytes per pass.
 
-Envelope (projection from the measurements above, not a measurement): on this laptop, a pass cannot drop much below about 1.05 s (19 GB over about 18 GB/s of combined PCIe and CPU throughput), and the 3B draft commits at most 9 tokens per pass. That bounds this design here at roughly 7 to 8 t/s on the most predictable text. The 45 t/s target needs the weights to stop crossing PCIe every pass. With the whole 19.1 GB model in VRAM on a 24 GB card (about 900 GB/s), the same exact engine would spend tens of milliseconds per pass, so even one token per pass would be near the target.
+Envelope (projection from the measurements above, not a measurement). On this laptop a pass cannot drop much below about 1.05 s (19 GB over about 18 GB/s of combined PCIe and CPU throughput), and the usable node budget is about 9 to 10 nodes, so tokens per pass stays below 10. That bounds the current design here at roughly 7 to 8 t/s on the most predictable text. To reach 45 t/s, three walls have to move together:
+
+1. **Bytes per accepted token.** Every pass streams about 16 GB that do not fit in the 4 GB of VRAM. Levers: more tokens per pass, more resident weights, a faster CPU share (clock, kernel).
+2. **Compute per tree node.** Past about 10 nodes both the CPU and the GPU kernels are compute-bound, so wide trees cost real time. Levers: cheaper per-column IQ2 products on both sides, which would let one pass verify 16, 32 or more nodes for nearly the same time.
+3. **Draft agreement.** Even a large tree only pays off if the draft predicts the 70B well. Levers: tree policies (best-first trees above), and better drafts.
+
+A GPU that holds the whole 19.1 GB model removes wall 1 outright. On this machine the target means moving all three.
 
 ## Found: runtime fragility
 
@@ -216,8 +255,9 @@ Ollama self-updated on 2026-12-18 05:56. The pinned `libllama.dll` (ABI hash `4e
 ## Next
 
 1. A 9-node pass is now balanced between PCIe (73% of IQ2 rows) and the CPU (27%, at about 7 GB/s with 16 threads). Both sides are near their measured limits; the next gains need fewer bytes per pass or more accepted tokens per pass.
-2. Raise accepted tokens per pass: a better draft for low-acceptance text (the story prompt accepts 4.1 tokens per pass).
-3. Own the runtime: a vendored, pinned GGML build.
+2. Make extra tree nodes cheap: per-column cost of the IQ2 products on the CPU and the GPU sets the node budget, and with it the ceiling on tokens per pass.
+3. Raise accepted tokens per pass: a better draft for low-acceptance text (the story prompt accepts 4.1 tokens per pass).
+4. Own the runtime: a vendored, pinned GGML build.
 
 Run the fastest measured setup on your own prompt (prints each pass, then tokens/s and whether the output matches the stored stock reference):
 

@@ -1,0 +1,22 @@
+{
+ "story": {
+  "stock_s": 252.8,
+  "steps": 148,
+  "stock_tps": 0.585
+ },
+ "code": {
+  "stock_s": 239.6,
+  "steps": 141,
+  "stock_tps": 0.588
+ },
+ "explain": {
+  "stock_s": 230.1,
+  "steps": 136,
+  "stock_tps": 0.591
+ },
+ "qa": {
+  "stock_s": 231.9,
+  "steps": 138,
+  "stock_tps": 0.595
+ }
+}
