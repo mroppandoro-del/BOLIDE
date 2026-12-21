@@ -282,6 +282,16 @@ Building a 12-node best-first tree took 189 to 199 ms per pass, about 14% of a c
 | 32 tokens | 2.731 | 5.853 | 6.407 | 6.369 | **5.054** |
 | 128 tokens | 3.390 | 4.294 | 4.632 | 4.268 | **4.119** |
 
+## Correction: how the headline numbers were counted
+
+An audit of `bench_spec.py` found that the reported speeds flatter BOLIDE in three ways. The tables on this page keep the original metric so that rows stay comparable with each other; use the corrected numbers for any comparison with other software.
+
+* **Overshoot.** `bolide_tps` divides all committed tokens by the wall time, and the last pass usually commits more than the requested length (33 to 38 tokens for a 32-token request). Only the requested tokens are checked against the reference. Counting only requested tokens, the 32-token result of 5.208 t/s is **4.70**, and the 128-token result of 4.488 is **4.40**. `bench_spec.py` now also reports `requested_tps`.
+* **Stock baseline.** The stock timer includes a fixed start-up cost. From the difference between its 128- and 32-token runs, stock decodes at **0.607 t/s**, not 0.557. The corrected speedups are 7.7x (32 tokens) and 7.2x (128 tokens).
+* **Best of three.** 5.208 was the best of three runs (5.069 to 5.208 in the original metric).
+
+Two limits of the comparison: stock is CPU-only llama.cpp, one token at a time, without GPU offload or a draft model, so a tuned stock setup would be a stronger baseline and has not been measured; and prompt processing is excluded from BOLIDE's time (prompts are 9 to 21 tokens).
+
 ## Measured: exact attention with shared K/V tiles (`glue.cu` `attn2`)
 
 At 150 tokens of context a 13-node pass took 1.50 s instead of 1.255 s, almost all of it waiting for attention before the output projection (about 3 ms per layer for a few tens of MFLOP). `attn` gives each (column, head) a warp whose lanes read whole K rows and strided V columns straight from VRAM: uncoalesced, and repeated for the 8 query heads that share a KV head and for every column.
@@ -335,7 +345,7 @@ Envelope (projection from the measurements above, not a measurement). On this la
 2. **Compute per tree node.** Past about 10 nodes both the CPU and the GPU kernels are compute-bound, so wide trees cost real time. Levers: cheaper per-column IQ2 products on both sides, which would let one pass verify 16, 32 or more nodes for nearly the same time.
 3. **Draft agreement.** Even a large tree only pays off if the draft predicts the 70B well. Levers: tree policies (best-first trees above), and better drafts.
 
-A GPU that holds the whole 19.1 GB model removes wall 1 outright. On this machine the target means moving all three.
+A GPU that holds the whole 19.1 GB model removes wall 1 outright. On this machine the target means moving all three, by a lot: at the current pass time of about 1.25 s, 45 t/s needs about 56 accepted tokens per pass (today 4 to 9.5), with each verified column costing a fraction of today's 35 to 90 ms. No measured result here shows a path to that; the simulator puts free 16-node trees at only 16% more speed.
 
 ## Found: runtime fragility
 

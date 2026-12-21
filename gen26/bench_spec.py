@@ -142,11 +142,12 @@ def spec_stage(gen, depth, width, gpu, min_p=0.0, overlap=False, glue=False, gpu
         produced = sum(passes)
         rm = ref_meta.get(name, {})
         results[name] = dict(exact=out[:gen] == want[:gen], tokens_per_pass=round(produced / len(passes), 2), passes=len(passes), predraft_hits=hits, verify_s=round(tver / len(passes), 3), mean_depth=round(float(np.mean(depths)), 2),
-                             bolide_tps=round(produced / wall, 3), stock_tps=rm.get('stock_tps'),
+                             bolide_tps=round(produced / wall, 3), requested_tps=round(min(gen, produced) / wall, 3), stock_tps=rm.get('stock_tps'),
                              speedup=round((produced / wall) / rm['stock_tps'], 2) if rm.get('stock_tps') else None)
         print(json.dumps(dict(prompt=name, **results[name])), flush=True)
     tp = [r['bolide_tps'] for r in results.values()]
-    summary = dict(depth=depth, width=width, min_p=min_p, overlap=overlap, glue=glue or gpu_draft, gpu_draft=gpu_draft, cpu_frac=gpu, threads=THREADS, adaptive=ADAPTIVE, branch=BRANCH, follow=FOLLOW, draft=DRAFT, branch_p=BRANCH_P, budget=BUDGET, ksib=KSIB, best=BEST, temp=TEMP, wide_frac=WIDE_FRAC, adapt=ADAPT, prompts=results, geo_mean_tps=round(float(np.exp(np.mean(np.log(tp)))), 3),
+    rq = [r['requested_tps'] for r in results.values()]      # overshoot of the last pass excluded: use this for headlines
+    summary = dict(depth=depth, width=width, min_p=min_p, overlap=overlap, glue=glue or gpu_draft, gpu_draft=gpu_draft, cpu_frac=gpu, threads=THREADS, adaptive=ADAPTIVE, branch=BRANCH, follow=FOLLOW, draft=DRAFT, branch_p=BRANCH_P, budget=BUDGET, ksib=KSIB, best=BEST, temp=TEMP, wide_frac=WIDE_FRAC, adapt=ADAPT, prompts=results, geo_mean_tps=round(float(np.exp(np.mean(np.log(tp)))), 3), geo_mean_requested_tps=round(float(np.exp(np.mean(np.log(rq)))), 3),
                    all_exact=all(r['exact'] for r in results.values()))
     (OUT / f'bench_spec{TAG and "_g" + TAG}_d{depth}w{width}p{min_p}{"o" if overlap else ""}{"g" if glue else ""}{"D" if gpu_draft else ""}{"A" if ADAPTIVE else ""}{f"b{BRANCH}" if BRANCH else ""}{f"f{FOLLOW}" if FOLLOW else ""}{"_" + Path(DRAFT).stem if DRAFT else ""}{f"_bp{BRANCH_P}" if BRANCH_P else ""}{f"_B{BUDGET}k{KSIB}" if BUDGET else ""}{"best" if BEST else ""}{"_wf" if WIDE_FRAC else ""}{f"_ad{ADAPT}" if ADAPT else ""}{f"t{TEMP}" if TEMP != 1.0 else ""}.json').write_text(json.dumps(summary, indent=1))
     print(json.dumps(summary))

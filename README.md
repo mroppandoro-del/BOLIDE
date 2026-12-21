@@ -57,7 +57,7 @@ That makes exact tree speculation possible. A 3B draft proposes tokens, and the 
 | Stock llama.cpp, CPU | 0.50 | reference |
 | BOLIDE exact tree speculation (depth-6 draft chain, CPU + GPU) | 1.29 | identical token IDs |
 
-On four varied prompts (story, code, explanation, Q&A; 32 tokens each), BOLIDE averaged **5.21 tokens/s against 0.56 for stock llama.cpp, 9.3x (geometric mean)** with a Llama 3.2 1B draft and 12-node best-first draft trees, from 5.2x on the story to 11.9x on the Q&A prompt. The current pipeline keeps the whole 70B forward on the GPU with exact kernels (the CPU computes about a quarter of the IQ2 rows) and runs the draft model from VRAM. Every continuation was token-identical to stock greedy decoding. See [gen26/README.md](gen26/README.md) for kernels, measurements, tests and limits.
+On four varied prompts (story, code, explanation, Q&A; 32 tokens each), BOLIDE averaged **4.70 tokens/s against 0.61 for stock CPU-only llama.cpp, 7.7x (geometric mean, best of three runs)** with a Llama 3.2 1B draft and 12-node best-first draft trees; on 128 tokens each it averaged **4.40 tokens/s, 7.2x**. These are decode speeds for the requested tokens; prompt processing is excluded. Earlier versions of this page reported 5.21 tokens/s and 9.3x, which counted tokens committed past the requested length and a stock timing that included start-up cost. The current pipeline keeps the whole 70B forward on the GPU with exact kernels (the CPU computes about a quarter of the IQ2 rows) and runs the draft model from VRAM. Every continuation was token-identical to stock greedy decoding. See [gen26/README.md](gen26/README.md) for kernels, measurements, tests and limits.
 
 ## Install and chat on Windows
 
