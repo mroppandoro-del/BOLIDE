@@ -32,7 +32,8 @@ def ref_stage(gen):
     (OUT / 'bench_ref.json').write_text(json.dumps(rows, indent=1))
 
 
-def spec_stage(gen, depth, width, gpu, min_p=0.0):
+def spec_stage(gen, depth, width, gpu, min_p=0.0, overlap=False):
+    import threading
     sys.argv = [sys.argv[0]]
     import spec
     from engine import Engine
@@ -52,11 +53,20 @@ def spec_stage(gen, depth, width, gpu, min_p=0.0):
         eng.rewind(0)
         lg = eng.forward(toks); eng.commit(list(range(len(toks)))); nxt = int(np.argmax(lg[-1]))
         out, passes, t1 = [], [], time.perf_counter()
+        pre = None
         while len(out) < gen:
             seq = toks + out + [nxt]
-            td = time.perf_counter(); dt, dp = draft.tree(seq, depth, width, min_p); td = time.perf_counter() - td
+            if pre is not None and pre[0] == seq: dt, dp = pre[1], pre[2]
+            else: dt, dp = draft.tree(seq, depth, width, min_p)
             tokens, parents = [nxt] + dt, [-1] + dp
+            pre, worker, box = None, None, {}
+            if overlap and width == 1:
+                def predraft(seq=seq, chain=dt):
+                    lg2 = draft.sync(seq + chain); g = int(np.argmax(lg2)); s2 = seq + chain + [g]
+                    box['v'] = (s2,) + tuple(draft.tree(s2, depth, width, min_p))
+                worker = threading.Thread(target=predraft); worker.start()
             lg = eng.forward(tokens, parents)
+            if worker is not None: worker.join(); pre = box.get('v')
             path, cur = [0], 0
             while True:
                 w = int(np.argmax(lg[cur]))
@@ -73,9 +83,9 @@ def spec_stage(gen, depth, width, gpu, min_p=0.0):
                              speedup=round((produced / wall) / rm['stock_tps'], 2) if rm.get('stock_tps') else None)
         print(json.dumps(dict(prompt=name, **results[name])), flush=True)
     tp = [r['bolide_tps'] for r in results.values()]
-    summary = dict(depth=depth, width=width, min_p=min_p, prompts=results, geo_mean_tps=round(float(np.exp(np.mean(np.log(tp)))), 3),
+    summary = dict(depth=depth, width=width, min_p=min_p, overlap=overlap, prompts=results, geo_mean_tps=round(float(np.exp(np.mean(np.log(tp)))), 3),
                    all_exact=all(r['exact'] for r in results.values()))
-    (OUT / f'bench_spec_d{depth}w{width}p{min_p}.json').write_text(json.dumps(summary, indent=1))
+    (OUT / f'bench_spec_d{depth}w{width}p{min_p}{"o" if overlap else ""}.json').write_text(json.dumps(summary, indent=1))
     print(json.dumps(summary))
 
 
@@ -87,5 +97,6 @@ if __name__ == '__main__':
     ap.add_argument('--width', type=int, default=1)
     ap.add_argument('--gpu', type=float, default=0.2)
     ap.add_argument('--minp', type=float, default=0.0)
+    ap.add_argument('--overlap', action='store_true')
     a = ap.parse_args()
-    ref_stage(a.gen) if a.ref else spec_stage(a.gen, a.depth, a.width, a.gpu, a.minp)
+    ref_stage(a.gen) if a.ref else spec_stage(a.gen, a.depth, a.width, a.gpu, a.minp, a.overlap)

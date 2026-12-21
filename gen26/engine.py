@@ -126,6 +126,20 @@ class Engine:
         self.prof[kind] = self.prof.get(kind, 0) + time.perf_counter() - t0
         return y
 
+    def mm_many(self, names, X):
+        """Several matmuls on the same input: quantize once; on the GPU path, one upload and one sync."""
+        if self.gpu is None or not all(n in self.on_gpu for n in names):
+            return [self.mm(n, X) for n in names]
+        t0 = time.perf_counter()
+        q = self.q8(X)
+        cols = X.shape[0]
+        need = any(self.gpu.cpu_rows(n, self.gpu.pass_frac) for n in names)
+        pq = Prepared(q) if need else None
+        ys = [np.empty((cols, self.t[n][1][1]), np.float32) for n in names]
+        self.gpu.mm_many(names, q, pq, ys, self.pool, self.lib)
+        self.prof['gpu_mm'] = self.prof.get('gpu_mm', 0) + time.perf_counter() - t0
+        return ys
+
     def norm_w(self, name):
         return np.asarray(self.t[name][2], np.float32)
 
@@ -192,9 +206,8 @@ class Engine:
         for l in range(self.n_layer):
             pre = f'blk.{l}.'
             h = E.rms_norm(x, self.eps) * self.norm_w(pre + 'attn_norm.weight')
-            q = self.mm(pre + 'attn_q.weight', h).reshape(cols, self.n_head, self.hd)
-            k = self.mm(pre + 'attn_k.weight', h).reshape(cols, self.n_kv, self.hd)
-            v = self.mm(pre + 'attn_v.weight', h).reshape(cols, self.n_kv, self.hd)
+            q, k, v = self.mm_many([pre + 'attn_q.weight', pre + 'attn_k.weight', pre + 'attn_v.weight'], h)
+            q = q.reshape(cols, self.n_head, self.hd); k = k.reshape(cols, self.n_kv, self.hd); v = v.reshape(cols, self.n_kv, self.hd)
             q = E.rope_norm(q, pos, self.hd, self.base, self.rope_ff)
             k = E.rope_norm(k, pos, self.hd, self.base, self.rope_ff)
             self.K[l][P:P + cols] = k.astype(np.float16)
@@ -204,8 +217,7 @@ class Engine:
             self.prof['attn'] = self.prof.get('attn', 0) + time.perf_counter() - t0
             x = x + self.mm(pre + 'attn_output.weight', a)
             h = E.rms_norm(x, self.eps) * self.norm_w(pre + 'ffn_norm.weight')
-            gt = self.mm(pre + 'ffn_gate.weight', h)
-            up = self.mm(pre + 'ffn_up.weight', h)
+            gt, up = self.mm_many([pre + 'ffn_gate.weight', pre + 'ffn_up.weight'], h)
             x = x + self.mm(pre + 'ffn_down.weight', E.swiglu(gt, up))
         h = E.rms_norm(x, self.eps) * self.norm_w('output_norm.weight')
         return self.mm('output.weight', h)

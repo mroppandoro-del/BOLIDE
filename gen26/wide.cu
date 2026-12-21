@@ -422,3 +422,94 @@ WIDE4(4, 16, 32)
 WIDE4(1, 16, 32)
 WIDE4(2, 8, 32)
 WIDE4(4, 4, 32)
+
+// ---------------------------------------------------------------------------
+// v5: v4 with the CTA's raw IQ2 rows staged in shared memory by coalesced 32-bit loads,
+// QB blocks per stage (QB*66 bytes per row stays 4-byte aligned for even QB). Decode then reads
+// shared memory instead of gathering bytes from global memory. Same exact lanes and float order.
+template <int MR, int MC, int RS, int QB>
+__device__ void wide5(const u8 *__restrict__ w, const int *__restrict__ xa, const float *__restrict__ xd,
+                      float *__restrict__ y, const int *__restrict__ lut, int nb, int nr, int cols, int ld) {
+    constexpr int CS = 32 / RS, TR = RS * MR, TC = CS * MC, RW = QB * 66 / 4;   // u32 words per row per stage
+    __shared__ int slut[768];
+    __shared__ unsigned sraw[TR * RW];
+    for (int i = threadIdx.x; i < 768; i += 256) slut[i] = __ldg(lut + i);
+    const int tid = threadIdx.x, k = tid & 7, slot = tid >> 3, rs = slot % RS, cs = slot / RS;
+    const int row0 = blockIdx.x * TR, col0 = blockIdx.y * TC;
+    int cl[MC];
+#pragma unroll
+    for (int c = 0; c < MC; c++) cl[c] = min(col0 + c * CS + cs, cols - 1);
+    float facc[MR][MC];
+#pragma unroll
+    for (int r = 0; r < MR; r++)
+#pragma unroll
+        for (int c = 0; c < MC; c++) facc[r][c] = 0.f;
+    const int ix = k >> 1, half = k & 1;
+    const size_t row_words = (size_t)nb * 66 / 4;
+#pragma unroll 1
+    for (int b0 = 0; b0 < nb; b0 += QB) {
+        __syncthreads();
+        for (int i = tid; i < TR * RW; i += 256) {
+            int rl = i / RW, wd = i - rl * RW;
+            int row = min(row0 + rl, nr - 1);
+            sraw[i] = __ldg((const unsigned *)w + (size_t)row * row_words + (size_t)b0 * 66 / 4 + wd);
+        }
+        __syncthreads();
+#pragma unroll 1
+        for (int q = 0; q < QB && b0 + q < nb; q++) {
+            int wv[MR][8], kv[MR][8];
+            float dx[MR];
+#pragma unroll
+            for (int r = 0; r < MR; r++) {
+                const unsigned short *h = (const unsigned short *)(sraw + (r * RS + rs) * RW) + q * 33;
+                dx[r] = fp16(h[0]);
+#pragma unroll
+                for (int j = 0; j < 8; j++) {
+                    const unsigned short *g = h + 1 + 4 * j;
+                    unsigned s = g[2] | ((unsigned)g[3] << 16);
+                    int idx = (ix < 2 ? g[0] : g[1]);
+                    idx = (ix & 1) ? (idx >> 8) : (idx & 255);
+                    int bits = (s >> (7 * ix)) & 127;
+                    int m = slut[2 * idx + half], mask = slut[512 + 2 * bits + half];
+                    wv[r][j] = __vsub4(m ^ mask, mask);
+                    kv[r][j] = 2 * (s >> 28) + 1;
+                }
+            }
+            const int b = b0 + q;
+#pragma unroll
+            for (int c = 0; c < MC; c++) {
+                size_t ab = (size_t)cl[c] * nb + b;
+                const int4 *pa = (const int4 *)(xa + ab * 64 + k * 8);
+                int4 a0 = __ldg(pa), a1 = __ldg(pa + 1);
+                int av[8] = {a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w};
+                float dy = __ldg(xd + ab);
+#pragma unroll
+                for (int r = 0; r < MR; r++) {
+                    int s = 0;
+#pragma unroll
+                    for (int j = 0; j < 8; j++) s += dot4(wv[r][j], av[j]) * kv[r][j];
+                    facc[r][c] = __fmaf_rn((float)s, __fmul_rn(dx[r], dy), facc[r][c]);
+                }
+            }
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < MR; r++)
+#pragma unroll
+        for (int c = 0; c < MC; c++) {
+            float v = facc[r][c];
+            v = __fadd_rn(v, __shfl_xor_sync(0xffffffff, v, 4));
+            v = __fadd_rn(v, __shfl_xor_sync(0xffffffff, v, 2));
+            v = __fadd_rn(v, __shfl_xor_sync(0xffffffff, v, 1));
+            int row = row0 + r * RS + rs, col = col0 + c * CS + cs;
+            if (k == 0 && row < nr && col < cols) y[row + (size_t)ld * col] = v * 0.125f;
+        }
+}
+#define WIDE5(MR, MC, RS, QB) \
+    extern "C" __global__ void __launch_bounds__(256) wide5_##MR##_##MC##_##RS##_##QB(const u8 *w, const int *xa, const float *xd, \
+        float *y, const int *lut, int nb, int nr, int cols, int ld) { wide5<MR, MC, RS, QB>(w, xa, xd, y, lut, nb, nr, cols, ld); }
+WIDE5(4, 16, 32, 2)
+WIDE5(4, 16, 32, 4)
+WIDE5(2, 16, 32, 4)
+WIDE5(4, 4, 32, 4)
+WIDE5(2, 16, 32, 8)

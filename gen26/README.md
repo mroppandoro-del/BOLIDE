@@ -114,13 +114,31 @@ The prompt is repetitive, so acceptance here is high. Pass cost (GPU streaming, 
 
 | Prompt | Stock llama.cpp t/s | BOLIDE t/s (depth 8) | Tokens per pass | Speedup |
 |---|---:|---:|---:|---:|
-| Story ("Once upon a time…") | 0.543 | 0.978 | 4.12 | 1.80x |
-| Code (Python docstring) | 0.558 | 1.880 | 7.20 | 3.37x |
-| Explanation (photosynthesis) | 0.559 | 2.063 | 8.00 | 3.69x |
-| Q&A ("Why is the sky blue?") | 0.568 | 1.925 | 7.40 | 3.39x |
-| **Geometric mean** | 0.557 | **1.644** | | **2.95x** |
+| Story ("Once upon a time…") | 0.543 | 1.117 | 4.12 | 2.06x |
+| Code (Python docstring) | 0.558 | 2.104 | 7.20 | 3.77x |
+| Explanation (photosynthesis) | 0.559 | 2.365 | 8.00 | 4.23x |
+| Q&A ("Why is the sky blue?") | 0.568 | 2.197 | 7.40 | 3.87x |
+| **Geometric mean** | 0.557 | **1.869** | | **3.36x** |
 
-Depth sweep, geometric mean t/s: depth 4 1.305, depth 8 1.644, depth 12 1.563, depth 16 1.309. Confidence-adaptive depth up to 16 (stop when the draft's top-1 probability falls below p): p=0.5 1.609, p=0.7 1.620. One run each on one laptop; thermal variance applies. Per verification cycle, the remaining costs are about 1.9 s of fixed pass time (PCIe weight stream, GPU decode and product, Python orchestration), about 0.12 s per tree node, and about 0.11 s per draft token on the CPU.
+How the geometric mean moved (same prompts, same draft, each run token-identical to stock; `results/bench_spec_*.json`):
+
+| Pipeline change | Geo mean t/s |
+|---|---:|
+| v2 pipeline (three streams, resident K-quants, v4 fused kernel) | 1.644 |
+| + `wide5`: raw IQ2 rows staged through shared memory with coalesced loads (`wide.cu`) | 1.703 |
+| + shared-input batching: q/k/v and gate/up quantize once, upload once and sync once | 1.864 |
+| + VRAM residency moved to the last layers, and the next pass's first 640 MB prefetched behind the current pass | 1.869 |
+
+Depth sweep (v2 pipeline), geometric mean t/s: depth 4 1.305, depth 8 1.644, depth 12 1.563, depth 16 1.309. Confidence-adaptive depth up to 16 (stop when the draft's top-1 probability falls below p): p=0.5 1.609, p=0.7 1.620. One run each on one laptop; thermal variance applies.
+
+### Measured: where a pass goes (`timeline.py`, CUDA events on every copy and kernel)
+
+| Pass width | Wall | PCIe copy busy | GPU kernels busy | Copy rate while busy |
+|---|---:|---:|---:|---:|
+| 2 nodes | 1.70 s | 1.15 s | 1.10 s | 11.3 GB/s |
+| 9 nodes | 2.48 s | 1.14 s | 1.48 s | 11.4 GB/s |
+
+Before the residency change, every pass began with a 150 to 208 ms copy stall: the ring filled during the resident first layers and then waited. That stall is gone. Neither the copy engine nor the GPU is saturated: about 0.5 s (2 nodes) to 1.0 s (9 nodes) of each pass is CPU-side orchestration between matmuls (Python kernel launches 0.26 s, attention 0.12 s, norms, RoPE and activation quantization), during which the GPU waits. The next step is to move those per-layer ops onto the GPU with exact kernels (in progress), so a pass approaches max(copy, compute).
 
 ## Found: runtime fragility
 

@@ -45,7 +45,9 @@ class GpuIQ2:
         # Resident raw weights (device) for tensors in pass order until the budget is used.
         self.dev, budget = {}, int(resident_gb * 1e9)
         # K-quant weights first (then they cost no PCIe and run on the GPU for any width), then IQ2 in pass order
-        prio = [k for k in names if self.kind[k] != 'IQ2_XXS'] + [k for k in names if self.kind[k] == 'IQ2_XXS']
+        # IQ2 residency goes to the LAST layers: the copy ring then streams from the first chunk of a pass while the
+        # resident tail computes, and the next pass's first chunks prefetch behind it (see _pump).
+        prio = [k for k in names if self.kind[k] != 'IQ2_XXS'] + [k for k in reversed(names) if self.kind[k] == 'IQ2_XXS']
         for k in prio:
             nbytes = (self.rows[k] - self.cpu_rows(k)) * self.rb[k]
             if nbytes > budget:
@@ -75,6 +77,9 @@ class GpuIQ2:
         self.dec_ready = [mk_event() for _ in range(dec_slots)]; self.dec_free = [mk_event() for _ in range(dec_slots)]
         self.raw_used = [False] * raw_slots; self.dec_used = [False] * dec_slots
         self.raw_pending = [False] * raw_slots
+        self.n_raw = 0
+        self.pre, self.next_items, self.n_next = [], [], 0   # cross-pass prefetch
+        self.prof_pre = 0
         self.fused_max = 16   # v4 (4x16, one column slot) beats v3 decode+product up to 16 columns
         self.xa = dmalloc(max_cols * 28672); self.xd = dmalloc(max_cols * 112 * 4); self.xb = dmalloc(max_cols * 112 * 64)
         self.dy = dmalloc(max_cols * 128256 * 4)
@@ -121,7 +126,23 @@ class GpuIQ2:
         self.raw_of = [None] * len(self.sched)
         self.nd = [not (self.fused and self.kind[k] == 'IQ2_XXS') for k, _, _ in self.sched]
         self.dslot = [None] * len(self.sched)
-        self.n_copy = self.n_dec = self.n_use = self.n_raw = self.n_dslot = 0
+        self.n_copy = self.n_dec = self.n_use = self.n_dslot = 0
+        # adopt copies the previous pass already prefetched for this schedule
+        j = 0
+        while self.n_copy < len(self.sched):
+            k, lo, hi = self.sched[self.n_copy]
+            if k in self.dev:
+                self.raw_of[self.n_copy] = ('dev', P(self.dev[k].value + (lo - self.cpu_rows(k)) * self.rb[k]))
+            elif j < len(self.pre) and self.pre[j][:3] == (k, lo, hi):
+                self.raw_of[self.n_copy] = ('ring', self.pre[j][3]); j += 1
+            else: break
+            self.n_copy += 1
+        for *_, r in self.pre[j:]: self.raw_pending[r] = False        # stale prefetch: nobody consumes it
+        self.prof_pre += j
+        self.pre = []
+        # the next pass most likely repeats this schedule: its ring items are prefetched once this pass's are queued
+        self.next_items = [(k, lo, hi) for k, lo, hi in self.sched if k not in self.dev]
+        self.n_next = 0
         self._pump()
 
     def _pump(self):
@@ -142,6 +163,18 @@ class GpuIQ2:
                 self.raw_used[r] = True; self.raw_pending[r] = True
                 self.raw_of[self.n_copy] = ('ring', r); self.n_raw += 1
             self.n_copy += 1
+        if self.n_copy == len(self.sched):
+            while self.n_next < len(self.next_items):
+                k, lo, hi = self.next_items[self.n_next]
+                r = self.n_raw % R
+                if self.raw_pending[r]: break
+                if self.raw_used[r]: check(rt.cudaStreamWaitEvent(self.copy_s, self.raw_free[r], 0))
+                h, _ = self.host[k]
+                check(rt.cudaMemcpyAsync(self.raw[r], P(h.value + (lo - self.cpu_rows(k)) * self.rb[k]),
+                                         S((hi - lo) * self.rb[k]), 1, self.copy_s))
+                check(rt.cudaEventRecord(self.raw_ready[r], self.copy_s))
+                self.raw_used[r] = True; self.raw_pending[r] = True
+                self.pre.append((k, lo, hi, r)); self.n_raw += 1; self.n_next += 1
         # decodes (only for items that need one) run up to D items ahead of the product
         while self.n_dec < self.n_copy and self.n_dec < self.n_use + D:
             i = self.n_dec
@@ -160,61 +193,69 @@ class GpuIQ2:
             self.n_dec += 1
 
     def _fused(self, src, nb, nr, cols, y, ld, stream):
-        MR, MC, RS = (4, 4, 32) if cols <= 4 else (4, 16, 32)   # best measured v4 tilings (bench_v4.py)
-        f = self.g.f(f'wide4_{MR}_{MC}_{RS}')
+        MR, MC, RS, QB = (4, 4, 32, 4) if cols <= 4 else (4, 16, 32, 2)   # best measured v5 tilings (bench_v4.py)
+        f = self.g.f(f'wide5_{MR}_{MC}_{RS}_{QB}')
         args = [P(src.value), P(self.xa.value), P(self.xd.value), P(y.value), P(self.g.lut.value), I(nb), I(nr), I(cols), I(ld)]
         prm = (P * 9)(*(c.addressof(v) for v in args))
         check(cu.cuLaunchKernel(f, -(-nr // (RS * MR)), -(-cols // ((32 // RS) * MC)), 1, 256, 1, 1, 0, stream, prm, None), 'wide4')
 
-    # ---- one matmul -------------------------------------------------------------------------
-    def mm(self, name, q, prep, y, pool, lib):
-        w = self.eng.t[name][2]
-        rows, rb = w.shape; nb = rb // BLOCK[self.kind[name]]; cols = q.shape[0]
-        assert cols <= self.max_cols
+    # ---- matmuls sharing one input (q/k/v, gate/up): one upload, one sync -------------------
+    def mm_many(self, names, q, prep, ys, pool, lib):
         T = time.perf_counter
         t_a = T()
-        cr = self.cpu_rows(name, self.pass_frac)
-        futs = []
-        if cr:
-            step = -(-cr // self.eng.threads); step = -(-step // 4) * 4
-            futs = [pool.submit(prep.run, lib, w, y, lo, min(cr, lo + step), rows) for lo in range(0, cr, step)]
+        cols = q.shape[0]
+        assert cols <= self.max_cols
+        futs, plan, off = [], [], 0
+        for name, y in zip(names, ys):
+            w = self.eng.t[name][2]
+            rows, rb = w.shape
+            cr = self.cpu_rows(name, self.pass_frac)
+            if cr:
+                step = -(-cr // self.eng.threads); step = -(-step // 4) * 4
+                futs += [pool.submit(prep.run, lib, w, y, lo, min(cr, lo + step), rows) for lo in range(0, cr, step)]
+            plan.append((name, w, rows, rb, cr, off)); off += cols * (rows - cr)
         t_b = T(); self.prof['submit'] = self.prof.get('submit', 0) + t_b - t_a
         xa, xd = lane_major(q)
         check(rt.cudaMemcpyAsync(self.xa, P(xa.ctypes.data), S(xa.nbytes), 1, self.comp_s))
         check(rt.cudaMemcpyAsync(self.xd, P(xd.ctypes.data), S(xd.nbytes), 1, self.comp_s))
-        if self.kind[name] != 'IQ2_XXS':
+        if any(self.kind[n] != 'IQ2_XXS' for n in names):
             xb = np.ascontiguousarray(np.ascontiguousarray(q[:, :, 260:292]).view(np.int16).astype(np.int32))
             check(rt.cudaMemcpyAsync(self.xb, P(xb.ctypes.data), S(xb.nbytes), 1, self.comp_s))
             self._xb_keep = xb
-        gr = rows - cr
         t_c = T(); self.prof['upload'] = self.prof.get('upload', 0) + t_c - t_b
-        while self.n_use < len(self.sched) and self.sched[self.n_use][0] == name:
-            self._pump()
-            i = self.n_use; _, lo, hi = self.sched[i]
-            out_ptr = P(self.dy.value + 4 * (lo - cr))
-            if self.nd[i]:
-                d = self.dslot[i]
-                check(rt.cudaStreamWaitEvent(self.comp_s, self.dec_ready[d], 0))
-                self._gemm(name, self.dec[d], nb, hi - lo, cols, out_ptr, gr, self.comp_s)
-                check(rt.cudaEventRecord(self.dec_free[d], self.comp_s))
-            else:
-                kind, src = self.raw_of[i]
-                if kind == 'ring':
-                    check(rt.cudaStreamWaitEvent(self.comp_s, self.raw_ready[src], 0))
-                    self._fused(self.raw[src], nb, hi - lo, cols, out_ptr, gr, self.comp_s)
-                    check(rt.cudaEventRecord(self.raw_free[src], self.comp_s)); self.raw_pending[src] = False
+        for name, w, rows, rb, cr, base in plan:
+            nb = rb // BLOCK[self.kind[name]]; gr = rows - cr
+            while self.n_use < len(self.sched) and self.sched[self.n_use][0] == name:
+                self._pump()
+                i = self.n_use; _, lo, hi = self.sched[i]
+                out_ptr = P(self.dy.value + 4 * (base + (lo - cr)))
+                if self.nd[i]:
+                    d = self.dslot[i]
+                    check(rt.cudaStreamWaitEvent(self.comp_s, self.dec_ready[d], 0))
+                    self._gemm(name, self.dec[d], nb, hi - lo, cols, out_ptr, gr, self.comp_s)
+                    check(rt.cudaEventRecord(self.dec_free[d], self.comp_s))
                 else:
-                    self._fused(src, nb, hi - lo, cols, out_ptr, gr, self.comp_s)
-            self.n_use += 1
+                    kind, src = self.raw_of[i]
+                    if kind == 'ring':
+                        check(rt.cudaStreamWaitEvent(self.comp_s, self.raw_ready[src], 0))
+                        self._fused(self.raw[src], nb, hi - lo, cols, out_ptr, gr, self.comp_s)
+                        check(rt.cudaEventRecord(self.raw_free[src], self.comp_s)); self.raw_pending[src] = False
+                    else:
+                        self._fused(src, nb, hi - lo, cols, out_ptr, gr, self.comp_s)
+                self.n_use += 1
         self._pump()
         self.prof['launch'] = self.prof.get('launch', 0) + T() - t_c
-        out = np.empty((cols, gr), np.float32)
-        t0 = time.perf_counter()
+        out = np.empty(off, np.float32)
+        t0 = T()
         check(rt.cudaMemcpyAsync(P(out.ctypes.data), self.dy, S(out.nbytes), 2, self.comp_s))
         check(rt.cudaStreamSynchronize(self.comp_s))
-        self.prof['gpu_wait'] += time.perf_counter() - t0
-        t0 = time.perf_counter()
+        self.prof['gpu_wait'] += T() - t0
+        t0 = T()
         for f in futs: f.result()
-        self.prof['cpu_share'] += time.perf_counter() - t0
-        y[:, cr:] = out
-        return y
+        self.prof['cpu_share'] += T() - t0
+        for (name, w, rows, rb, cr, o), y in zip(plan, ys):
+            y[:, cr:] = out[o:o + cols * (rows - cr)].reshape(cols, rows - cr)
+        return ys
+
+    def mm(self, name, q, prep, y, pool, lib):
+        return self.mm_many([name], q, prep, [y], pool, lib)[0]
