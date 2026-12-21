@@ -180,6 +180,14 @@ Single-thread timing (`bench_cpu1.py`) shows the CPU IQ2 kernel costs about 140 
 
 Also tried: a CPU kernel on a pre-expanded 4-bit format of the CPU's rows (one `pshufb` per 32 weights, bit-exact, `iq2_to_nib` and `wide_nib_rows_v` in `wide.rs`). It is only 15% faster at 9 columns, because decode is not the main CPU cost, and it needs 7 GB of RAM, so it is not used.
 
+## Measured: the remaining walls
+
+* **PCIe is at its ceiling.** `bench_pcie.py`: pinned host to device through the copy engine gives 11.2 to 11.7 GB/s for 4 to 64 MB chunks, with one stream or two. GPU threads reading mapped host memory directly reach only 6.2 GB/s. Both at once drop to 7.8 GB/s.
+* **The integrated GPU does not pay for itself.** `igpu.py` computes IQ2_XXS rows on the Intel UHD 630 through OpenCL. Every partial value of the lane contract is an integer below 2^24, so f32 FMAs reproduce it, and the results are bit-exact (`test_igpu.py`). It reaches only 0.13 to 0.27 GB/s at 9 columns, and it slows the CPU share 5 to 10% through the shared power budget, so it is not used.
+* **Trees still lose on this pipeline.** At CPU share 0.27, depth 6 width 2 (13 nodes) gives 3.171 and depth 8 with siblings on the first 3 levels gives 3.976, against 4.33 for the depth-8 chain. Wider passes raise the CPU's column work.
+
+A 9-node pass moves about 19 GB through two paths running near their measured limits: PCIe at about 11.4 GB/s and the CPU share at about 7 GB/s. That puts the pass near 1.2 s. With the 3B draft, a pass commits 4.1 (story) to 8.0 (explanation) tokens. The levers left are a draft that agrees with the 70B more often, which needs another model file, and fewer bytes per pass.
+
 ## Found: runtime fragility
 
 Ollama self-updated on 2026-12-18 05:56. The pinned `libllama.dll` (ABI hash `4e3334dc...`) is gone and no copy exists on this machine, so the Gen 23 to 25 native and accelerated 70B paths refuse to start. The portable llama-cpp-python route is unaffected. Fix: build and vendor a pinned GGML/llama.cpp ourselves instead of borrowing Ollama's DLLs.
