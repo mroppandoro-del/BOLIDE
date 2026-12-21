@@ -92,7 +92,10 @@ class GpuIQ2:
     def cpu_rows(self, name, frac=None):
         """Rows computed by the CPU. frac=None: the base share fixed at load (pinned/resident layout)."""
         if self.kind.get(name, 'IQ2_XXS') != 'IQ2_XXS': return 0      # K-quants: all rows on the GPU
-        f = self.cpu_frac if frac is None else max(frac, self.cpu_frac)
+        base = self.cpu_frac
+        if isinstance(base, dict):   # per matmul type, e.g. {'ffn_down': 0.35, 'default': 0.27}
+            base = next((v for k, v in base.items() if k != 'default' and k in name), base.get('default', 0.2))
+        f = base if frac is None else max(frac, base)
         return int(self.rows[name] * f) // 64 * 64
 
     def _kf(self, name):

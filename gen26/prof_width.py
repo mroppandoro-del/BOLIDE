@@ -5,7 +5,7 @@ e = Engine(threads=12)
 import sys
 e.enable_gpu(cpu_frac=float(sys.argv[1]) if len(sys.argv) > 1 else 0.2, glue=True, draft_path=Path.home() / 'Downloads/Llama-3.2-3B-Instruct-Q4_K_S.gguf')
 p = [128000, 791, 6864, 315, 9822, 374]; e.forward(p); e.commit(list(range(6)))
-for N in (9, 11, 12):
+for N in (9,):
     toks = [1000 + i for i in range(N)]; par = [-1] + list(range(N - 1))
     e.forward(toks, par); best = None
     for _ in range(3):

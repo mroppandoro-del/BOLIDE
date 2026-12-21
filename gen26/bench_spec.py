@@ -130,7 +130,8 @@ if __name__ == '__main__':
     ap.add_argument('--gen', type=int, default=32)
     ap.add_argument('--depth', type=int, default=8)
     ap.add_argument('--width', type=int, default=1)
-    ap.add_argument('--gpu', type=float, default=0.2)
+    ap.add_argument('--gpu', type=lambda v: __import__('json').loads(v) if v.startswith('{') else float(v), default=0.2,
+                    help='CPU share of IQ2 rows: a number, or JSON per matmul type')
     ap.add_argument('--minp', type=float, default=0.0)
     ap.add_argument('--overlap', action='store_true')
     ap.add_argument('--follow', type=int, default=0, help='next depth = last accepted drafts + FOLLOW (5..depth)')
