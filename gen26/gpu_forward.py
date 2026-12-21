@@ -72,6 +72,7 @@ class GpuForward:
         self.dmeta = dmalloc(self.hmeta[1].nbytes)
         self.hcs = pinned((m, e.hd), np.float32); self.dcs = dmalloc(m * e.hd * 4)
         self.hX = pinned((m, F), np.float32); self.hH = pinned((m, F), np.float32)
+        self.capture, self.features = False, None
         self.eq = mk_event()
         import os
         self.share_threads = int(os.environ.get("BOLIDE_SHARE_THREADS", 16))   # persistent Rust workers incl. hyperthreads (fixed at first use)
@@ -185,6 +186,9 @@ class GpuForward:
             self.group(('down',), [pre + 'ffn_down.weight'], cols, FF)
             gl.add(self.dX, self.Y['down'], nX, st)
         gl.q8_rows(self.dX, self.norms['output_norm.weight'], 1, e.eps, F, cols, self.dH, self.dq8, g.xa, g.xd, g.xb, st)
+        if self.capture:     # research hook: the normed final hidden states (the output projection's input), f32 [cols][F]
+            gl.copy(self.hH[0], self.dH, cols * F * 4, st); check(rt.cudaStreamSynchronize(st))
+            self.features = np.array(self.hH[1][:cols])
         # output projection on the CPU: the GPU's q8_K of the normed state (identical to e.q8 of it) comes down
         # through mapped memory; wide exact Q5_K kernel (wide.rs q5k_rows) on the persistent pool
         nbo = F // 256
