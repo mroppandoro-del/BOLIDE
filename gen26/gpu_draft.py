@@ -148,12 +148,19 @@ class GpuDraft:
             chunk = seq[n:n + self.max_cols]; lg = self._forward(chunk); self.cache += chunk; n += len(chunk)
         return lg
 
-    def tree(self, seq, depth, width, min_p=0.0, min_depth=2, branch=None):
-        """Same contract as spec.Draft.tree; with `branch`, only the first `branch` levels get siblings."""
+    def tree(self, seq, depth, width, min_p=0.0, min_depth=2, branch=None, branch_p=0.0, max_sib=3):
+        """Same contract as spec.Draft.tree; with `branch`, only the first `branch` levels get siblings;
+        with `branch_p`, a level gets its runner-up as a sibling only when the draft's top-1 probability is
+        below branch_p (at most max_sib siblings per tree)."""
         lg = self.sync(seq).copy()
         tokens, parents, parent = [], [], 0
+        nsib = 0
         for d in range(depth):
             wd = width if (branch is None or d < branch) else 1
+            if branch_p > 0:
+                z = lg.astype(np.float64); z = np.exp(z - z.max()); p1 = 1.0 / z.sum()
+                wd = 2 if (p1 < branch_p and nsib < max_sib) else 1
+                nsib += wd - 1
             top = np.argsort(-lg)[:wd] if wd > 1 else [int(np.argmax(lg))]
             base = len(tokens) + 1
             for t in top:
