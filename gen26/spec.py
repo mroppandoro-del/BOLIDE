@@ -84,13 +84,21 @@ def main():
     ap.add_argument('--lookup', action='store_true', help='try free prompt-lookup drafting before the 3B draft')
     ap.add_argument('--overlap', action='store_true', help='pre-draft the next chain while the target verifies')
     ap.add_argument('--gpu', type=float, default=-1, help='CPU share of IQ2 rows; <0 disables GPU')
+    ap.add_argument('--gpu-draft', action='store_true', help='fastest measured setup: GPU-resident 70B forward + 3B draft in VRAM (use --gpu 0.27 --depth 8 --width 1)')
     ap.add_argument('--ref', default=str(ROOT / 'gen26/results/ref_logits_long.npz'))
     a = ap.parse_args()
-    draft = Draft(Path.home() / 'Downloads/Llama-3.2-3B-Instruct-Q4_K_S.gguf', threads=a.draft_threads)
+    dpath = Path.home() / 'Downloads/Llama-3.2-3B-Instruct-Q4_K_S.gguf'
     from engine import Engine
-    eng = Engine(threads=8)
-    if a.gpu >= 0: eng.enable_gpu(cpu_frac=a.gpu)
-    vocab = llama_cpp.llama_model_get_vocab(draft.model)
+    eng = Engine(threads=12 if a.gpu_draft else 8)
+    if a.gpu_draft:
+        eng.enable_gpu(cpu_frac=a.gpu if a.gpu >= 0 else 0.27, glue=True, draft_path=dpath); draft = eng.draft
+        llama_cpp.llama_backend_init()
+        mp = llama_cpp.llama_model_default_params(); mp.vocab_only = True
+        vocab = llama_cpp.llama_model_get_vocab(llama_cpp.llama_model_load_from_file(str(dpath).encode(), mp))
+    else:
+        draft = Draft(dpath, threads=a.draft_threads)
+        if a.gpu >= 0: eng.enable_gpu(cpu_frac=a.gpu)
+        vocab = llama_cpp.llama_model_get_vocab(draft.model)
     buf = (llama_cpp.llama_token * 512)()
     n = llama_cpp.llama_tokenize(vocab, a.prompt.encode(), len(a.prompt.encode()), buf, 512, True, False)
     prompt = list(buf[:n])

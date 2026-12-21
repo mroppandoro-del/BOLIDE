@@ -206,6 +206,14 @@ Ollama self-updated on 2026-12-18 05:56. The pinned `libllama.dll` (ABI hash `4e
 2. Raise accepted tokens per pass: a better draft for low-acceptance text (the story prompt accepts 4.1 tokens per pass).
 3. Own the runtime: a vendored, pinned GGML build.
 
+Run the fastest measured setup on your own prompt (prints each pass, then tokens/s and whether the output matches the stored stock reference):
+
+```
+python gen26/spec.py --gpu-draft --gpu 0.27 --depth 8 --width 1 --gen 24 --prompt "The capital of France is"
+```
+
+On the default prompt this measured 4.19 t/s at 6.4 tokens per pass, token-identical to stock greedy decoding.
+
 Build: `gen26/build.ps1` (Rust, `target-cpu=haswell`) gives `.deps/g26/wide.dll`. CUDA kernels compile at run time through NVRTC into `.deps/g26/*.cubin`. Tests: `python gen26/test_wide.py` (CPU), `python gen26/gpu_v3.py` (GPU, exact-checked), `python gen26/stream_layer.py` (streamed layer, exact-checked), `python gen26/test_glue.py` (glue kernels, exact-checked), `python gen26/test_engine.py all --gpu 0.2 --draftmode` (whole passes in the GPU-draft memory layout, exact-checked).
 
 Reference logits (`results/ref_logits*.npz`, 5 to 15 MB) are not stored in the repository. Regenerate them with `python gen26/ref_llama.py` (add `--gen 24 --out gen26/results/ref_logits_long.npz` for the speculation check). The 70B tests expect the model at `.deps/70b/Llama-3.3-70B-Instruct-IQ2_XXS.gguf` and the draft at `~/Downloads/Llama-3.2-3B-Instruct-Q4_K_S.gguf`. Pinned Python packages come from `.deps/ggufcpu` (llama-cpp-python 0.3.18). The CUDA runtime and NVRTC come from the Ollama installation, as in Generation 25.
