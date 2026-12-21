@@ -82,7 +82,8 @@ class GpuIQ2:
         self.pre, self.next_items, self.n_next = [], [], 0   # cross-pass prefetch
         self.prof_pre = 0
         self.match_tiles = True
-        self.fused_max = 16   # v4 (4x16, one column slot) beats v3 decode+product up to 16 columns
+        self.fused_max = 16 if dec_slots else 1 << 30   # v4 (4x16, one column slot) beats v3 decode+product up to 16
+        # columns; with no decode slots every pass is fused (column tiles of 16, the same arithmetic)
         self.xa = dmalloc(max_cols * 28672); self.xd = dmalloc(max_cols * 112 * 4); self.xb = dmalloc(max_cols * 112 * 64)
         self.dy = dmalloc(max_cols * 128256 * 4)
         self.max_cols = max_cols
