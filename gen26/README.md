@@ -110,15 +110,15 @@ The prompt is repetitive, so acceptance here is high. Pass cost (GPU streaming, 
 
 ## Measured: varied prompts (honest benchmark)
 
-`python gen26/bench_spec.py --ref` records stock llama.cpp greedy continuations, one token per decode: 32 tokens, raw prompts, CPU, same settings as above. `python gen26/bench_spec.py --depth 8 --gpu-draft` regenerates them with BOLIDE exact tree speculation (v3 pipeline, below). **Every continuation matched the stock token IDs.**
+`python gen26/bench_spec.py --ref` records stock llama.cpp greedy continuations, one token per decode: 32 tokens, raw prompts, CPU, same settings as above. `python gen26/bench_spec.py --depth 8 --gpu 0.22 --gpu-draft --threads 12` regenerates them with BOLIDE exact tree speculation (v3 pipeline, below). **Every continuation matched the stock token IDs.**
 
 | Prompt | Stock llama.cpp t/s | BOLIDE t/s (depth 8) | Tokens per pass | Speedup |
 |---|---:|---:|---:|---:|
-| Story ("Once upon a time…") | 0.543 | 2.158 | 4.12 | 3.97x |
-| Code (Python docstring) | 0.558 | 3.837 | 7.20 | 6.88x |
-| Explanation (photosynthesis) | 0.559 | 4.272 | 8.00 | 7.64x |
-| Q&A ("Why is the sky blue?") | 0.568 | 3.954 | 7.40 | 6.96x |
-| **Geometric mean** | 0.557 | **3.439** | | **6.17x** |
+| Story ("Once upon a time…") | 0.543 | 2.537 | 4.12 | 4.67x |
+| Code (Python docstring) | 0.558 | 4.410 | 7.20 | 7.90x |
+| Explanation (photosynthesis) | 0.559 | 4.927 | 8.00 | 8.81x |
+| Q&A ("Why is the sky blue?") | 0.568 | 4.467 | 7.40 | 7.86x |
+| **Geometric mean** | 0.557 | **3.961** | | **7.11x** |
 
 How the geometric mean moved (same prompts, same draft model, depth 8; every run token-identical to stock; `results/bench_spec_*.json`):
 
@@ -129,9 +129,13 @@ How the geometric mean moved (same prompts, same draft model, depth 8; every run
 | + shared-input batching: q/k/v and gate/up quantize once, upload once and sync once | 1.864 |
 | + VRAM residency moved to the last layers, and the next pass's first 640 MB prefetched behind the current pass | 1.869 |
 | + **v3 pipeline**: GPU-resident forward with exact glue kernels, zero-copy small transfers, width-matched tiles | 2.405 |
-| + **GPU draft**: the 3B draft runs from VRAM (31 ms per token instead of 108 ms on the CPU) | **3.439** |
+| + GPU draft: the 3B draft runs from VRAM (31 ms per token instead of 108 ms on the CPU) | 3.439 |
+| + occupancy-capped IQ2 tiles (`wide5L`, two CTAs per SM) and 12 CPU threads* | 3.596 |
+| + **fused K-quant kernels** (`kfused`: Q2_K/Q4_K decoded from raw blocks in registers), norm squares staged in shared memory, CPU share 0.22 | **3.961** |
 
-Earlier sweeps (v2 pipeline), geometric mean t/s: depth 4 1.305, depth 8 1.644, depth 12 1.563, depth 16 1.309; confidence-adaptive depth p=0.5 1.609, p=0.7 1.620. Pre-drafting the next chain on the CPU during verification did not help (v3: 2.414 vs 2.405). One run each on one laptop; thermal variance applies.
+\* Measured from the console log; its result file was overwritten by a later run.
+
+Policy sweeps on the GPU-draft pipeline (before `kfused`), geometric mean t/s: fixed depth 12 3.204; adaptive depth from the observed acceptance rate (max 16) 3.547; depth 12 with confidence stop p=0.3 3.401, p=0.5 3.313; trees depth 6 width 2 2.886 (story improves to 5.5 tokens per pass, the rest lose depth), depth 8 width 2 on the first 2 or 4 levels 3.095 and 3.220. A plain depth-8 chain stays best. Earlier sweeps (v2 pipeline), geometric mean t/s: depth 4 1.305, depth 8 1.644, depth 12 1.563, depth 16 1.309; confidence-adaptive depth p=0.5 1.609, p=0.7 1.620. Pre-drafting the next chain on the CPU during verification did not help (v3: 2.414 vs 2.405). One run each on one laptop; thermal variance applies.
 
 ## New: v3 pipeline, a GPU-resident exact forward (`glue.cu`, `gpu_forward.py`)
 
@@ -154,14 +158,28 @@ The CPU now only computes its row share of the IQ2 matmuls (`cpu_frac` 0.2, AVX2
 
 The Llama 3.2 3B Q4_K_S draft (1.92 GB) now lives in VRAM, with the same `sync`/`tree` interface as the llama.cpp draft. Its matmuls use fused dequantize-and-dot kernels for Q4_K, Q5_K and Q6_K: a warp walks one row a block at a time, each lane takes 8 consecutive weights, two rows share each activation load (65 GB/s at one column). Attention, RoPE and the KV cache reuse the `glue.cu` kernels. The draft only proposes tokens, so it may round differently from llama.cpp. `python gen26/test_draft.py` shows the same 16-token greedy chains as the llama.cpp draft on three prompts, at 31 ms per token against 108 ms. To make room, the 70B's VRAM residency shrinks to what is left (ring 32 slots, 2 decode slots), which costs about 0.07 s per pass. One 8-token draft now takes about 0.3 s instead of about 0.9 s.
 
+## New: fused exact K-quant kernels (`kquant.cu` `kfused_*`)
+
+With the draft in VRAM, the 70B's K-quant tensors (ten Q2_K `ffn_down`, eighty Q4_K `attn_v`) stream through the ring too. Their old path decoded each chunk into int8 planes and then reloaded them for every column through a 16-column tile: 367 ms of GPU time per pass for 1.15 GB. `kfused` decodes straight from raw blocks into registers, once per row block, and reuses them across a width-matched column tile. It uses the same integer lanes and float order, so it stays bit-exact (`python gen26/test_kfused.py`). At 9 columns, Q2_K takes 0.93 ms instead of 5.28 ms per 20 MB chunk, and Q4_K takes 0.18 ms instead of 0.94 ms per 4.7 MB matrix.
+
+GPU time per 9-node pass, by kernel (`timeline.py --draftmode`): fused IQ2 903 ms, activation quantization 70 ms, K-quants 48 ms, CPU-row merge 23 ms, attention 17 ms. The copy engine is busy 1297 ms of a 1306 ms span, so **the pass is now bound by PCIe**: 14.6 GB at 11.3 GB/s.
+
+| Verification pass (GPU-draft memory layout) | Before `kfused` | After |
+|---|---:|---:|
+| 2 nodes | | 1.28 s |
+| 9 nodes | 1.49 s | 1.31 s (CPU share 0.22) |
+| 13 nodes | 1.72 s | 1.54 s |
+
+Also tried: a CPU kernel on a pre-expanded 4-bit format of the CPU's rows (one `pshufb` per 32 weights, bit-exact, `iq2_to_nib` and `wide_nib_rows_v` in `wide.rs`). It is only 15% faster at 9 columns, because decode is not the main CPU cost, and it needs 7 GB of RAM, so it is not used.
+
 ## Found: runtime fragility
 
 Ollama self-updated on 2026-12-18 05:56. The pinned `libllama.dll` (ABI hash `4e3334dc...`) is gone and no copy exists on this machine, so the Gen 23 to 25 native and accelerated 70B paths refuse to start. The portable llama-cpp-python route is unaffected. Fix: build and vendor a pinned GGML/llama.cpp ourselves instead of borrowing Ollama's DLLs.
 
 ## Next
 
-1. The per-pass floor is the PCIe stream (12.9 GB at 11.6 GB/s). Lower it by giving the CPU a larger, faster share: a quicker AVX2 kernel at 9 to 13 columns, balanced per matmul.
-2. Spend the cheap GPU draft on more accepted tokens per pass: deeper chains and trees, tuned with the CPU share for each width.
+1. The pass is PCIe-bound (14.6 GB at 11.3 GB/s in the GPU-draft layout). Fewer bytes over PCIe means a larger CPU share, and that needs a faster CPU kernel: it runs at about 7 int8 MACs per cycle per core against roughly 64 available, and the cost is in the column work, not the decode.
+2. Raise accepted tokens per pass: a better draft for low-acceptance text (the story prompt accepts 4.1 tokens per pass).
 3. Own the runtime: a vendored, pinned GGML build.
 
 Build: `gen26/build.ps1` (Rust, `target-cpu=haswell`) gives `.deps/g26/wide.dll`. CUDA kernels compile at run time through NVRTC into `.deps/g26/*.cubin`. Tests: `python gen26/test_wide.py` (CPU), `python gen26/gpu_v3.py` (GPU, exact-checked), `python gen26/stream_layer.py` (streamed layer, exact-checked), `python gen26/test_glue.py` (glue kernels, exact-checked), `python gen26/test_engine.py all --gpu 0.2 --draftmode` (whole passes in the GPU-draft memory layout, exact-checked).

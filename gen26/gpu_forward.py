@@ -93,10 +93,10 @@ class GpuForward:
                     kind, src = g.raw_of[i]
                     if kind == 'ring':
                         check(rt.cudaStreamWaitEvent(st, g.raw_ready[src], 0))
-                        g._fused(g.raw[src], nbk, hi - lo, cols, out_ptr, rows, st)
+                        g._fused(g.raw[src], nbk, hi - lo, cols, out_ptr, rows, st, g.kind[name])
                         check(rt.cudaEventRecord(g.raw_free[src], st)); g.raw_pending[src] = False
                     else:
-                        g._fused(src, nbk, hi - lo, cols, out_ptr, rows, st)
+                        g._fused(src, nbk, hi - lo, cols, out_ptr, rows, st, g.kind[name])
                 g.n_use += 1
         g._pump()
         t1 = T(); self.prof['issue'] = self.prof.get('issue', 0) + t1 - t0

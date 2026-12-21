@@ -32,6 +32,21 @@ def ref_stage(gen):
     (OUT / 'bench_ref.json').write_text(json.dumps(rows, indent=1))
 
 
+ADAPTIVE = False
+BRANCH = None
+COST = dict(t0=1.33, node=0.0575, draft=0.031)   # measured v3 + GPU draft: pass(N) ~ t0 + node*N, draft per token
+
+
+def best_depth(alpha, dmax):
+    """Chain depth maximizing expected committed tokens per second for per-token acceptance alpha."""
+    best, arg = 0.0, 1
+    for d in range(1, dmax + 1):
+        e = sum(alpha ** i for i in range(d + 1))      # root token always commits, then d drafts in sequence
+        rate = e / (COST['t0'] + COST['node'] * (d + 1) + COST['draft'] * d)
+        if rate > best: best, arg = rate, d
+    return arg
+
+
 def spec_stage(gen, depth, width, gpu, min_p=0.0, overlap=False, glue=False, gpu_draft=False):
     import threading
     sys.argv = [sys.argv[0]]
@@ -39,7 +54,7 @@ def spec_stage(gen, depth, width, gpu, min_p=0.0, overlap=False, glue=False, gpu
     from engine import Engine
     import llama_cpp
     dpath = Path.home() / 'Downloads/Llama-3.2-3B-Instruct-Q4_K_S.gguf'
-    eng = Engine(threads=8)
+    eng = Engine(threads=THREADS)
     if gpu_draft:     # the 3B draft runs on the GPU (gpu_draft.py); llama.cpp only loads its vocabulary
         eng.enable_gpu(cpu_frac=gpu, glue=True, draft_path=dpath); draft = eng.draft
         llama_cpp.llama_backend_init()
@@ -62,10 +77,16 @@ def spec_stage(gen, depth, width, gpu, min_p=0.0, overlap=False, glue=False, gpu
         lg = eng.forward(toks); eng.commit(list(range(len(toks)))); nxt = int(np.argmax(lg[-1]))
         out, passes, t1 = [], [], time.perf_counter()
         pre = None
+        succ, fail = 6.0, 1.0          # decayed acceptance counts (prior ~0.86) for --adaptive
+        depths = []
         while len(out) < gen:
             seq = toks + out + [nxt]
+            d_use = depth
+            if ADAPTIVE:
+                d_use = best_depth(succ / (succ + fail), depth)
+            depths.append(d_use)
             if pre is not None and pre[0] == seq: dt, dp = pre[1], pre[2]
-            else: dt, dp = draft.tree(seq, depth, width, min_p)
+            else: dt, dp = draft.tree(seq, d_use, width, min_p, branch=BRANCH) if BRANCH else draft.tree(seq, d_use, width, min_p)
             tokens, parents = [nxt] + dt, [-1] + dp
             pre, worker, box = None, None, {}
             if overlap and width == 1:
@@ -83,17 +104,19 @@ def spec_stage(gen, depth, width, gpu, min_p=0.0, overlap=False, glue=False, gpu
                 cur = kids[0]; path.append(cur)
             eng.commit(path); out += [tokens[i] for i in path]; nxt = w
             passes.append(len(path))
+            acc_d = len(path) - 1                       # draft tokens accepted (root excluded)
+            succ, fail = 0.7 * succ + acc_d, 0.7 * fail + (1.0 if acc_d < len(dt) else 0.0)
         wall = time.perf_counter() - t1
         produced = sum(passes)
         rm = ref_meta.get(name, {})
-        results[name] = dict(exact=out[:gen] == want[:gen], tokens_per_pass=round(produced / len(passes), 2),
+        results[name] = dict(exact=out[:gen] == want[:gen], tokens_per_pass=round(produced / len(passes), 2), mean_depth=round(float(np.mean(depths)), 2),
                              bolide_tps=round(produced / wall, 3), stock_tps=rm.get('stock_tps'),
                              speedup=round((produced / wall) / rm['stock_tps'], 2) if rm.get('stock_tps') else None)
         print(json.dumps(dict(prompt=name, **results[name])), flush=True)
     tp = [r['bolide_tps'] for r in results.values()]
-    summary = dict(depth=depth, width=width, min_p=min_p, overlap=overlap, glue=glue or gpu_draft, gpu_draft=gpu_draft, cpu_frac=gpu, prompts=results, geo_mean_tps=round(float(np.exp(np.mean(np.log(tp)))), 3),
+    summary = dict(depth=depth, width=width, min_p=min_p, overlap=overlap, glue=glue or gpu_draft, gpu_draft=gpu_draft, cpu_frac=gpu, threads=THREADS, adaptive=ADAPTIVE, branch=BRANCH, prompts=results, geo_mean_tps=round(float(np.exp(np.mean(np.log(tp)))), 3),
                    all_exact=all(r['exact'] for r in results.values()))
-    (OUT / f'bench_spec_d{depth}w{width}p{min_p}{"o" if overlap else ""}{"g" if glue else ""}{"D" if gpu_draft else ""}.json').write_text(json.dumps(summary, indent=1))
+    (OUT / f'bench_spec_d{depth}w{width}p{min_p}{"o" if overlap else ""}{"g" if glue else ""}{"D" if gpu_draft else ""}{"A" if ADAPTIVE else ""}{f"b{BRANCH}" if BRANCH else ""}.json').write_text(json.dumps(summary, indent=1))
     print(json.dumps(summary))
 
 
@@ -106,7 +129,13 @@ if __name__ == '__main__':
     ap.add_argument('--gpu', type=float, default=0.2)
     ap.add_argument('--minp', type=float, default=0.0)
     ap.add_argument('--overlap', action='store_true')
+    ap.add_argument('--branch', type=int, default=None, help='siblings (width) only on the first BRANCH levels')
+    ap.add_argument('--adaptive', action='store_true', help='per-pass chain depth from the observed acceptance rate (max --depth)')
+    ap.add_argument('--threads', type=int, default=8, help='CPU threads for the CPU row share')
     ap.add_argument('--glue', action='store_true', help='v3 pipeline: GPU-resident forward (gpu_forward.py)')
     ap.add_argument('--gpu-draft', action='store_true', help='run the 3B draft on the GPU (gpu_draft.py); implies --glue')
     a = ap.parse_args()
+    THREADS = a.threads
+    ADAPTIVE = a.adaptive
+    BRANCH = a.branch
     ref_stage(a.gen) if a.ref else spec_stage(a.gen, a.depth, a.width, a.gpu, a.minp, a.overlap, a.glue, a.gpu_draft)

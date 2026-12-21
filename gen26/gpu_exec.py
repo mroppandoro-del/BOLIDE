@@ -15,6 +15,7 @@ from wide_tools import ROOT
 
 BLOCK = {'IQ2_XXS': 66, 'Q2_K': 84, 'Q4_K': 144, 'Q5_K': 176}
 KSUF = {'Q2_K': 'q2k', 'Q4_K': 'q4k', 'Q5_K': 'q5k'}
+FUSED_KINDS = ('IQ2_XXS', 'Q2_K', 'Q4_K')   # straight from raw blocks for passes of <= fused_max columns
 
 
 def pinned_copy(arr):
@@ -125,7 +126,7 @@ class GpuIQ2:
             for lo in range(self.cpu_rows(k, frac), self.rows[k], self.chunk_rows[k]):
                 self.sched.append((k, lo, min(self.rows[k], lo + self.chunk_rows[k])))
         self.raw_of = [None] * len(self.sched)
-        self.nd = [not (self.fused and self.kind[k] == 'IQ2_XXS') for k, _, _ in self.sched]
+        self.nd = [not (self.fused and self.kind[k] in FUSED_KINDS) for k, _, _ in self.sched]
         self.dslot = [None] * len(self.sched)
         self.n_copy = self.n_dec = self.n_use = self.n_dslot = 0
         # adopt copies the previous pass already prefetched for this schedule
@@ -193,12 +194,25 @@ class GpuIQ2:
                 self.dec_used[d] = True
             self.n_dec += 1
 
-    def _fused(self, src, nb, nr, cols, y, ld, stream):
+    def _fused(self, src, nb, nr, cols, y, ld, stream, kind='IQ2_XXS'):
+        if kind != 'IQ2_XXS':           # fused exact K-quant product (kquant.cu kfused), width-matched
+            MR, MC = 2, min(cols, 16)
+            f = self._kf(f'kfused_{KSUF[kind]}_{MR}_{MC}')
+            args = [P(src.value), P(self.xa.value), P(self.xd.value), P(self.xb.value), P(y.value), I(nb), I(nr), I(cols), I(ld)]
+            prm = (P * 9)(*(c.addressof(v) for v in args))
+            check(cu.cuLaunchKernel(f, -(-nr // (32 * MR)), -(-cols // MC), 1, 256, 1, 1, 0, stream, prm, None), 'kfused')
+            return
         if cols <= 4: MR, MC, RS, QB = (2, 4, 32, 4) if (nb >= 64 and self.match_tiles) else (4, 4, 32, 4)
         elif not self.match_tiles: MR, MC, RS, QB = 4, 16, 32, 2         # best fixed v5 tilings (bench_v4.py)
-        else:   # width-matched: MC = cols (no duplicate columns); long-K, few-row chunks (ffn_down) get 2-row tiles
-            MR, MC, RS, QB = (2, min(cols, 16), 32, 4) if nb >= 64 else (4, min(cols, 16), 32, 2)
-            if MR == 4 and MC == 16: QB = 2
+        else:   # width-matched MC = cols (no duplicate columns), occupancy-capped (wide5L, 2 CTAs per SM);
+            # long-K few-row chunks (ffn_down) and widths of 12+ get 2-row tiles (bench_tiles.py)
+            MC = min(cols, 16)
+            MR, MC, RS, QB = (2, MC, 32, 4) if (nb >= 64 or MC >= 12) else (4, MC, 32, 2)
+            f = self.g.f(f'wide5L_{MR}_{MC}_{RS}_{QB}')
+            args = [P(src.value), P(self.xa.value), P(self.xd.value), P(y.value), P(self.g.lut.value), I(nb), I(nr), I(cols), I(ld)]
+            prm = (P * 9)(*(c.addressof(v) for v in args))
+            check(cu.cuLaunchKernel(f, -(-nr // (RS * MR)), -(-cols // ((32 // RS) * MC)), 1, 256, 1, 1, 0, stream, prm, None), 'wide5L')
+            return
         f = self.g.f(f'wide5_{MR}_{MC}_{RS}_{QB}')
         args = [P(src.value), P(self.xa.value), P(self.xd.value), P(y.value), P(self.g.lut.value), I(nb), I(nr), I(cols), I(ld)]
         prm = (P * 9)(*(c.addressof(v) for v in args))
@@ -243,10 +257,10 @@ class GpuIQ2:
                     kind, src = self.raw_of[i]
                     if kind == 'ring':
                         check(rt.cudaStreamWaitEvent(self.comp_s, self.raw_ready[src], 0))
-                        self._fused(self.raw[src], nb, hi - lo, cols, out_ptr, gr, self.comp_s)
+                        self._fused(self.raw[src], nb, hi - lo, cols, out_ptr, gr, self.comp_s, self.kind[name])
                         check(rt.cudaEventRecord(self.raw_free[src], self.comp_s)); self.raw_pending[src] = False
                     else:
-                        self._fused(src, nb, hi - lo, cols, out_ptr, gr, self.comp_s)
+                        self._fused(src, nb, hi - lo, cols, out_ptr, gr, self.comp_s, self.kind[name])
                 self.n_use += 1
         self._pump()
         self.prof['launch'] = self.prof.get('launch', 0) + T() - t_c

@@ -29,6 +29,11 @@ def q8_case(name, X, W, mode, n, U=None):
     dxb = dmalloc(cols * nb * 64)
     g.q8_rows(dX, dW, mode, e.eps, n, cols, dH, dq, dxa, dxd, dxb)
     gh = down(dH, (cols, n), np.float32); gq = down(dq, q.shape, np.uint8)
+    # stock quantize_row_q8_K leaves bsums uninitialized for an all-zero block (d = 0); they never matter
+    # (every use is scaled by d = 0), so compare them only where d != 0
+    zero = q[:, :, 0:4].view(np.float32)[..., 0] == 0
+    q = q.copy(); q[zero, 260:292] = 0; gq[zero, 260:292] = 0
+    xb = np.ascontiguousarray(q[:, :, 260:292]).view(np.int16).astype(np.int32)
     ok = (np.array_equal(gh.view(np.uint32), h.view(np.uint32)) and np.array_equal(gq, q)
           and np.array_equal(down(dxa, xa.shape, np.int32), xa) and np.array_equal(down(dxd, xd.shape, np.float32).view(np.uint32), xd.view(np.uint32))
           and np.array_equal(down(dxb, xb.shape, np.int32), xb))

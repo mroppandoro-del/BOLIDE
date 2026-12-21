@@ -55,9 +55,15 @@ extern "C" __global__ void q8_rows(const float* __restrict__ X, const float* __r
     __shared__ float s_scale;
     __shared__ signed char s_qs[8][256];
     if (mode == 1) {
+        // the GGML sum is sequential in double, so one thread adds; the squares are staged in shared memory
+        // first (computed in parallel, each an exact f32 product) so the serial loop never waits on DRAM
+        __shared__ float sq[8192];
+        for (int i = tid; i < n && i < 8192; i += 256) sq[i] = x[i] * x[i];
+        __syncthreads();
         if (tid == 0) {
             double sum = 0.0;
-            for (int i = 0; i < n; ++i) sum += (double)(x[i] * x[i]);
+            if (n <= 8192) { for (int i = 0; i < n; ++i) sum += (double)sq[i]; }
+            else { for (int i = 0; i < n; ++i) sum += (double)(x[i] * x[i]); }
             float mean = (float)(sum / (double)n);
             s_scale = 1.0f / sqrtf(mean + eps);
         }

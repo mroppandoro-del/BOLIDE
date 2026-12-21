@@ -142,3 +142,123 @@ __device__ void kwide(const int *__restrict__ kq, const int *__restrict__ ks, co
 KW(10, kwide_q2k)
 KW(12, kwide_q4k)
 KW(13, kwide_q5k)
+
+// ---------------------------------------------------------------------------------------------
+// Fused K-quant products: decode straight from raw Q2_K / Q4_K blocks into registers once per (row, block)
+// and reuse across MC columns (MC = pass width). Same integer lanes and float order as kwide, so bit-exact.
+// Thread layout: 8 threads (lane k) per row slot, 32 row slots per CTA, MR rows per slot; CTA = 32*MR rows x MC cols.
+__device__ __forceinline__ unsigned ldu32(const u8 *p) { return *(const unsigned *)p; }
+
+template <int T, int MR, int MC>
+__device__ void kfused(const u8 *__restrict__ w, const int *__restrict__ xa, const float *__restrict__ xd,
+                       const int *__restrict__ xb, float *__restrict__ y, int nb, int nr, int cols, int ld) {
+    constexpr int BS = (T == 10) ? 84 : 144;
+    const int tid = threadIdx.x, k = tid & 7, rs = tid >> 3;
+    const int row0 = blockIdx.x * 32 * MR, col0 = blockIdx.y * MC;
+    int cl[MC];
+#pragma unroll
+    for (int c = 0; c < MC; c++) cl[c] = min(col0 + c, cols - 1);
+    float acc[MR][MC], accm[MR][MC];
+#pragma unroll
+    for (int r = 0; r < MR; r++)
+#pragma unroll
+        for (int c = 0; c < MC; c++) { acc[r][c] = 0.f; accm[r][c] = 0.f; }
+    const size_t rb = (size_t)nb * BS;
+#pragma unroll 1
+    for (int b = 0; b < nb; b++) {
+        int q4[MR][8], sc[MR][8], m0[MR], m1[MR];
+        float dd[MR], dm[MR];
+#pragma unroll
+        for (int r = 0; r < MR; r++) {
+            const u8 *x = w + (size_t)min(row0 + r * 32 + rs, nr - 1) * rb + (size_t)b * BS;
+            if (T == 10) {           // scales[16] (lo nibble scale, hi nibble min), qs[64], d, dmin
+                unsigned s4[4] = {ldu32(x), ldu32(x + 4), ldu32(x + 8), ldu32(x + 12)};
+#pragma unroll
+                for (int g = 0; g < 8; g++) {
+                    int idx = 2 * g + (k >> 2);
+                    sc[r][g] = (s4[idx >> 2] >> (8 * (idx & 3))) & 0xF;
+                }
+                int i0 = 2 * k, i1 = 2 * k + 1;
+                m0[r] = (s4[i0 >> 2] >> (8 * (i0 & 3) + 4)) & 0xF;
+                m1[r] = (s4[i1 >> 2] >> (8 * (i1 & 3) + 4)) & 0xF;
+#pragma unroll
+                for (int j = 0; j < 2; j++) {
+                    unsigned wd = ldu32(x + 16 + j * 32 + 4 * k);
+#pragma unroll
+                    for (int s = 0; s < 4; s++) q4[r][4 * j + s] = (wd >> (2 * s)) & 0x03030303u;
+                }
+                unsigned dw = ldu32(x + 80);
+                dd[r] = fp16((u16)dw); dm[r] = fp16((u16)(dw >> 16));
+            } else {                 // Q4_K: d, dmin, scales[12], qs[128]
+                unsigned dw = ldu32(x);
+                dd[r] = fp16((u16)dw); dm[r] = fp16((u16)(dw >> 16));
+                unsigned s0 = ldu32(x + 4), s1 = ldu32(x + 8), s2 = ldu32(x + 12);
+                u8 s[12] = {(u8)s0, (u8)(s0 >> 8), (u8)(s0 >> 16), (u8)(s0 >> 24), (u8)s1, (u8)(s1 >> 8), (u8)(s1 >> 16), (u8)(s1 >> 24),
+                            (u8)s2, (u8)(s2 >> 8), (u8)(s2 >> 16), (u8)(s2 >> 24)};
+                int mnv[8];
+#pragma unroll
+                for (int j = 0; j < 8; j++) {
+                    if (j < 4) { sc[r][j] = s[j] & 63; mnv[j] = s[j + 4] & 63; }
+                    else { sc[r][j] = (s[j + 4] & 0xF) | ((s[j - 4] >> 6) << 4); mnv[j] = (s[j + 4] >> 4) | ((s[j] >> 6) << 4); }
+                }
+                // lane k < 4 owns min lane m = k: mins 2k, 2k+1 (k >= 4: unused)
+                int kk = k & 3;
+                m0[r] = mnv[2 * kk]; m1[r] = mnv[2 * kk + 1];
+#pragma unroll
+                for (int cc = 0; cc < 4; cc++) {
+                    unsigned wd = ldu32(x + 16 + cc * 32 + 4 * k);
+                    q4[r][2 * cc] = wd & 0x0F0F0F0Fu; q4[r][2 * cc + 1] = (wd >> 4) & 0x0F0F0F0Fu;
+                }
+            }
+        }
+#pragma unroll
+        for (int c = 0; c < MC; c++) {
+            const size_t ab = (size_t)cl[c] * nb + b;
+            const int4 *pa = (const int4 *)(xa + ab * 64 + k * 8);
+            int4 a0 = __ldg(pa), a1 = __ldg(pa + 1);
+            int av[8] = {a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w};
+            const float yd = __ldg(xd + ab);
+            const int *bs = xb + ab * 16;
+            int mpa, mpb;
+            if (T == 10) { mpa = __ldg(bs + 2 * k); mpb = __ldg(bs + 2 * k + 1); }
+            else { int kk = k & 3; mpa = __ldg(bs + 4 * kk) + __ldg(bs + 4 * kk + 1); mpb = __ldg(bs + 4 * kk + 2) + __ldg(bs + 4 * kk + 3); }
+#pragma unroll
+            for (int r = 0; r < MR; r++) {
+                int s = 0;
+#pragma unroll
+                for (int g = 0; g < 8; g++) s += dot4(q4[r][g], av[g]) * sc[r][g];
+                float d = __fmul_rn(yd, dd[r]), dmin = __fmul_rn(-yd, dm[r]);
+                int mp = m0[r] * mpa + m1[r] * mpb;
+                if (T == 10) {
+                    acc[r][c] = __fmaf_rn(dmin, (float)mp, acc[r][c]);
+                    acc[r][c] = __fmaf_rn(d, (float)s, acc[r][c]);
+                } else {
+                    acc[r][c] = __fmaf_rn(d, (float)s, acc[r][c]);
+                    if (k < 4) accm[r][c] = __fmaf_rn(dmin, (float)mp, accm[r][c]);
+                }
+            }
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < MR; r++)
+#pragma unroll
+        for (int c = 0; c < MC; c++) {
+            float v = acc[r][c];
+            v = __fadd_rn(v, __shfl_xor_sync(0xffffffff, v, 4));
+            v = __fadd_rn(v, __shfl_xor_sync(0xffffffff, v, 2));
+            v = __fadd_rn(v, __shfl_xor_sync(0xffffffff, v, 1));
+            float m = accm[r][c];
+            if (T == 12) {
+                m = __fadd_rn(m, __shfl_xor_sync(0xffffffff, m, 2));
+                m = __fadd_rn(m, __shfl_xor_sync(0xffffffff, m, 1));
+            }
+            int row = row0 + r * 32 + rs, col = col0 + c;
+            if (k == 0 && row < nr && col < cols) y[row + (size_t)ld * col] = (T == 10) ? v : __fadd_rn(v, m);
+        }
+}
+#define KF(T, MR, MC, NAME) extern "C" __global__ void __launch_bounds__(256) NAME##_##MR##_##MC(const u8 *w, const int *xa, const float *xd, \
+    const int *xb, float *y, int nb, int nr, int cols, int ld) { kfused<T, MR, MC>(w, xa, xd, xb, y, nb, nr, cols, ld); }
+#define KF_ALL(MR, MC) KF(10, MR, MC, kfused_q2k) KF(12, MR, MC, kfused_q4k)
+KF_ALL(2, 1) KF_ALL(2, 2) KF_ALL(2, 3) KF_ALL(2, 4) KF_ALL(2, 5) KF_ALL(2, 6) KF_ALL(2, 7) KF_ALL(2, 8)
+KF_ALL(2, 9) KF_ALL(2, 10) KF_ALL(2, 11) KF_ALL(2, 12) KF_ALL(2, 13) KF_ALL(2, 14) KF_ALL(2, 15) KF_ALL(2, 16)
+KF_ALL(1, 9) KF_ALL(4, 9) KF_ALL(1, 4) KF_ALL(4, 4)

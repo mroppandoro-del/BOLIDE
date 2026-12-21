@@ -11,6 +11,7 @@ from engine import Engine
 
 real_rt, real_cu = gpu_exec.rt, gpu_exec.cu
 log = []          # (stream_tag, kind, nbytes, ev_start, ev_end)
+klog = []         # (function handle, ev_start, ev_end)
 
 
 def ev():
@@ -46,7 +47,7 @@ class CU:
         real_rt.cudaEventRecord(a, stream)
         r = real_cu.cuLaunchKernel(f, gx, gy, gz, bx, by, bz, sh, stream, prm, extra)
         real_rt.cudaEventRecord(b, stream)
-        log.append((stream.value, 'kern', 0, a, b))
+        log.append((stream.value, 'kern', 0, a, b)); klog.append((f.value, a, b))
         return r
 
 
@@ -58,14 +59,15 @@ gpu_v3_rt = getattr(gpu_v3, 'cu', None)
 
 e = Engine(threads=8)
 GLUE = '--glue' in sys.argv
-g = e.enable_gpu(cpu_frac=0.2, glue=GLUE)
+from pathlib import Path
+g = e.enable_gpu(cpu_frac=0.2, glue=GLUE or '--draftmode' in sys.argv, draft_path=(Path.home() / 'Downloads/Llama-3.2-3B-Instruct-Q4_K_S.gguf') if '--draftmode' in sys.argv else None)
 prefix = [128000, 791, 6864, 315, 9822, 374]
 e.forward(prefix); e.commit(list(range(len(prefix))))
 names = {g.copy_s.value: 'copy', g.dec_s.value: 'dec', g.comp_s.value: 'comp'}
 for N in [int(a) for a in sys.argv[1:] if a.isdigit()] or [2, 9]:
     toks = [1000 + i for i in range(N)]; par = [-1] + list(range(N - 1))
     e.forward(toks, par)
-    log.clear(); used = 0
+    log.clear(); klog.clear(); used = 0
     base = take(); real_rt.cudaEventRecord(base, g.copy_s)
     t0 = time.perf_counter(); e.forward(toks, par); wall = time.perf_counter() - t0
     real_rt.cudaDeviceSynchronize()
@@ -91,3 +93,12 @@ for N in [int(a) for a in sys.argv[1:] if a.isdigit()] or [2, 9]:
         gaps = sorted(((v[i + 1][0] - v[i][1]), v[i][1]) for i in range(len(v) - 1))[-3:]
         extra = f'  {nb / 1e9:.2f} GB, {nb / 1e6 / max(busy, 1e-9):.2f} GB/s while busy' if nb else ''
         print(f'  {s:4s} {kind:6s} n={len(v):5d} span {first:7.1f}..{last:7.1f} ms busy {un:7.1f} ms{extra}  top gaps {[(round(x, 1), round(t)) for x, t in gaps]}')
+
+    fname = {}
+    for fns in [g.g.fns, g.kfn] + ([e.gf.gl.fns] if e.gf is not None else []):
+        for k, v in fns.items(): fname[v.value] = k
+    agg = {}
+    for fv, a, b in klog:
+        nm = fname.get(fv, '?'); nm = nm.split('_')[0] + ('_' + nm.split('_')[1] if nm.startswith(('kwide', 'kdec')) else '')
+        agg[nm] = agg.get(nm, 0.0) + ms(b) - ms(a)
+    print('  kernel ms:', {k: round(v, 1) for k, v in sorted(agg.items(), key=lambda kv: -kv[1])})
