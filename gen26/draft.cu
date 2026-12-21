@@ -1,0 +1,202 @@
+// BOLIDE Gen 26: GPU kernels for the draft model (Llama 3.2 3B Q4_K_S) held in VRAM.
+// The draft only proposes tokens (the 70B verifies every one), so these kernels use plain f32 activations
+// and dequantize-on-the-fly dot products instead of GGML's q8_K integer path.
+//
+// gemv_q4k / gemv_q5k / gemv_q6k: y[c][row] = sum_k W[row][k] * x[c][k] for up to 8 columns per CTA row group.
+// One warp per row; each lane dequantizes 32-weight sub-blocks (layouts from ggml dequantize_row_q*_K).
+typedef unsigned char u8;
+typedef unsigned short u16;
+
+__device__ __forceinline__ float h2f(u16 h) { float f; asm("cvt.f32.f16 %0, %1;" : "=f"(f) : "h"(h)); return f; }
+__device__ __forceinline__ u16 ld16(const u8* p) { return (u16)p[0] | ((u16)p[1] << 8); }
+
+__device__ __forceinline__ void scale_min_k4(int j, const u8* q, int& d, int& m) {
+    if (j < 4) { d = q[j] & 63; m = q[j + 4] & 63; }
+    else { d = (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4); m = (q[j + 4] >> 4) | ((q[j] >> 6) << 4); }
+}
+
+// sub-block j (0..7) of one 256-value block -> 32 floats (values j*32 .. j*32+31)
+template <int T> __device__ __forceinline__ void deq(const u8* b, int j, float* v);
+
+__device__ __forceinline__ void scales12(const u8* b, int j, int& sc, int& m) {   // get_scale_min_k4 on 3 words
+    const unsigned* s = (const unsigned*)(b + 4);
+    const int sh = 8 * (j & 3);
+    unsigned a0 = s[0] >> sh, a1 = s[1] >> sh;
+    if (j < 4) { sc = a0 & 63; m = a1 & 63; }
+    else { unsigned a2 = s[2] >> sh; sc = (a2 & 0xF) | (((a0 >> 6) & 3) << 4); m = ((a2 >> 4) & 0xF) | (((a1 >> 6) & 3) << 4); }
+}
+
+template <> __device__ __forceinline__ void deq<12>(const u8* b, int j, float* v) {     // Q4_K, 144 B (16-aligned)
+    unsigned dd = *(const unsigned*)b;
+    float d = h2f((u16)dd), dmin = h2f((u16)(dd >> 16));
+    int sc, m; scales12(b, j, sc, m);
+    float d1 = d * sc, m1 = dmin * m;
+    const uint4* qp = (const uint4*)(b + 16 + 32 * (j >> 1));
+    uint4 a = qp[0], bb = qp[1];
+    unsigned wd[8] = {a.x, a.y, a.z, a.w, bb.x, bb.y, bb.z, bb.w};
+    const int sh = (j & 1) * 4;
+#pragma unroll
+    for (int w = 0; w < 8; ++w) {
+        unsigned x = wd[w] >> sh;
+#pragma unroll
+        for (int k = 0; k < 4; ++k) v[4 * w + k] = d1 * (float)((x >> (8 * k)) & 0xF) - m1;
+    }
+}
+
+template <> __device__ __forceinline__ void deq<13>(const u8* b, int j, float* v) {     // Q5_K, 176 B (16-aligned)
+    unsigned dd = *(const unsigned*)b;
+    float d = h2f((u16)dd), dmin = h2f((u16)(dd >> 16));
+    int sc, m; scales12(b, j, sc, m);
+    float d1 = d * sc, m1 = dmin * m;
+    const uint4* hp = (const uint4*)(b + 16);
+    uint4 h0 = hp[0], h1 = hp[1];
+    unsigned hw[8] = {h0.x, h0.y, h0.z, h0.w, h1.x, h1.y, h1.z, h1.w};
+    const uint4* qp = (const uint4*)(b + 48 + 32 * (j >> 1));
+    uint4 a = qp[0], bb = qp[1];
+    unsigned wd[8] = {a.x, a.y, a.z, a.w, bb.x, bb.y, bb.z, bb.w};
+    const int sh = (j & 1) * 4;
+#pragma unroll
+    for (int w = 0; w < 8; ++w) {
+        unsigned x = wd[w] >> sh, hb = hw[w] >> j;
+#pragma unroll
+        for (int k = 0; k < 4; ++k) v[4 * w + k] = d1 * (float)(((x >> (8 * k)) & 0xF) | (((hb >> (8 * k)) & 1) << 4)) - m1;
+    }
+}
+
+template <> __device__ __forceinline__ void deq<14>(const u8* b, int j, float* v) {     // Q6_K, 210 B
+    const int n = j >> 2, k = j & 3;
+    const u8* ql = b + 64 * n;
+    const u8* qh = b + 128 + 32 * n;
+    const signed char* sc = (const signed char*)(b + 192) + 8 * n;
+    float d = h2f(ld16(b + 208));
+    const int lo = (k & 1) * 32, sh = (k >> 1) * 4, hs = 2 * k;
+#pragma unroll
+    for (int l = 0; l < 32; ++l) {
+        int q = ((ql[l + lo] >> sh) & 0xF) | (((qh[l] >> hs) & 3) << 4);
+        v[l] = d * (float)sc[(l >> 4) + 2 * k] * (float)(q - 32);
+    }
+}
+
+// 8 consecutive values (o .. o+7 of sub-block j) of one block; lane = 4*j + o/8. Coalesced: a warp covers a block.
+template <int T> __device__ __forceinline__ void deq8(const u8* b, int lane, float* v);
+
+template <> __device__ __forceinline__ void deq8<12>(const u8* b, int lane, float* v) {     // Q4_K
+    const int j = lane >> 2, o = (lane & 3) * 8;
+    unsigned dd = *(const unsigned*)b;
+    float d = h2f((u16)dd), dmin = h2f((u16)(dd >> 16));
+    int sc, m; scales12(b, j, sc, m);
+    float d1 = d * sc, m1 = dmin * m;
+    uint2 q = *(const uint2*)(b + 16 + 32 * (j >> 1) + o);
+    const int sh = (j & 1) * 4;
+    unsigned x0 = q.x >> sh, x1 = q.y >> sh;
+#pragma unroll
+    for (int k = 0; k < 4; ++k) { v[k] = d1 * (float)((x0 >> (8 * k)) & 0xF) - m1; v[4 + k] = d1 * (float)((x1 >> (8 * k)) & 0xF) - m1; }
+}
+
+template <> __device__ __forceinline__ void deq8<13>(const u8* b, int lane, float* v) {     // Q5_K
+    const int j = lane >> 2, o = (lane & 3) * 8;
+    unsigned dd = *(const unsigned*)b;
+    float d = h2f((u16)dd), dmin = h2f((u16)(dd >> 16));
+    int sc, m; scales12(b, j, sc, m);
+    float d1 = d * sc, m1 = dmin * m;
+    uint2 h = *(const uint2*)(b + 16 + o);
+    uint2 q = *(const uint2*)(b + 48 + 32 * (j >> 1) + o);
+    const int sh = (j & 1) * 4;
+    unsigned x0 = q.x >> sh, x1 = q.y >> sh, h0 = h.x >> j, h1 = h.y >> j;
+#pragma unroll
+    for (int k = 0; k < 4; ++k) {
+        v[k] = d1 * (float)(((x0 >> (8 * k)) & 0xF) | (((h0 >> (8 * k)) & 1) << 4)) - m1;
+        v[4 + k] = d1 * (float)(((x1 >> (8 * k)) & 0xF) | (((h1 >> (8 * k)) & 1) << 4)) - m1;
+    }
+}
+
+template <> __device__ __forceinline__ void deq8<14>(const u8* b, int lane, float* v) {     // Q6_K (2-byte aligned)
+    const int j = lane >> 2, o = (lane & 3) * 8;
+    const int n = j >> 2, k = j & 3;
+    const u8* ql = b + 64 * n + (k & 1) * 32 + o;
+    const u8* qh = b + 128 + 32 * n + o;
+    const int sh = (k >> 1) * 4, hs = 2 * k;
+    float d = h2f(ld16(b + 208)) * (float)((const signed char*)(b + 192))[8 * n + (o >> 4) + 2 * k];
+    const u16* ql2 = (const u16*)ql; const u16* qh2 = (const u16*)qh;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        u16 a = ql2[i], hh = qh2[i];
+        int q0 = ((a >> sh) & 0xF) | (((hh >> hs) & 3) << 4);
+        int q1 = ((a >> (8 + sh)) & 0xF) | (((hh >> (8 + hs)) & 3) << 4);
+        v[2 * i] = d * (float)(q0 - 32); v[2 * i + 1] = d * (float)(q1 - 32);
+    }
+}
+
+template <int T, int BS, int R>
+__device__ void gemv(const u8* __restrict__ w, const float* __restrict__ x, float* __restrict__ y, int nb, int rows,
+                     int cols, int ldx, int ldy) {
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int row0 = (blockIdx.x * 8 + warp) * R;
+    const int c0 = blockIdx.y * 8;
+    if (row0 >= rows) return;
+    const int nc = min(8, cols - c0);
+    float acc[R][8];
+#pragma unroll
+    for (int r = 0; r < R; ++r)
+#pragma unroll
+        for (int c = 0; c < 8; ++c) acc[r][c] = 0.f;
+    const size_t rb = (size_t)nb * BS;
+    for (int b = 0; b < nb; ++b) {
+        float v[R][8];
+#pragma unroll
+        for (int r = 0; r < R; ++r) deq8<T>(w + (size_t)min(row0 + r, rows - 1) * rb + (size_t)b * BS, lane, v[r]);
+#pragma unroll
+        for (int c = 0; c < 8; ++c) {
+            if (c < nc) {
+                const float4* xp = (const float4*)(x + (size_t)(c0 + c) * ldx + b * 256 + lane * 8);
+                float4 a = xp[0], bq = xp[1];
+#pragma unroll
+                for (int r = 0; r < R; ++r)
+                    acc[r][c] += v[r][0] * a.x + v[r][1] * a.y + v[r][2] * a.z + v[r][3] * a.w + v[r][4] * bq.x + v[r][5] * bq.y + v[r][6] * bq.z + v[r][7] * bq.w;
+            }
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < R; ++r)
+#pragma unroll
+        for (int c = 0; c < 8; ++c) {
+            float a = acc[r][c];
+            for (int o = 16; o; o >>= 1) a += __shfl_xor_sync(0xffffffffu, a, o);
+            if (lane == 0 && c < nc && row0 + r < rows) y[(size_t)(c0 + c) * ldy + row0 + r] = a;
+        }
+}
+
+#ifndef GR
+#define GR 2
+#endif
+extern "C" __global__ void __launch_bounds__(256) gemv_q4k(const u8* w, const float* x, float* y, int nb, int rows, int cols, int ldx, int ldy) {
+    gemv<12, 144, GR>(w, x, y, nb, rows, cols, ldx, ldy);
+}
+extern "C" __global__ void __launch_bounds__(256) gemv_q5k(const u8* w, const float* x, float* y, int nb, int rows, int cols, int ldx, int ldy) {
+    gemv<13, 176, GR>(w, x, y, nb, rows, cols, ldx, ldy);
+}
+extern "C" __global__ void __launch_bounds__(256) gemv_q6k(const u8* w, const float* x, float* y, int nb, int rows, int cols, int ldx, int ldy) {
+    gemv<14, 210, GR>(w, x, y, nb, rows, cols, ldx, ldy);
+}
+
+// h = x * (1/sqrt(mean(x^2) + eps)) * w, one CTA (256 threads) per column
+extern "C" __global__ void rmsnorm_f32(const float* __restrict__ X, const float* __restrict__ W, float* __restrict__ H, int n, float eps) {
+    const float* x = X + (size_t)blockIdx.x * n;
+    float* h = H + (size_t)blockIdx.x * n;
+    __shared__ float red[8];
+    float s = 0.f;
+    for (int i = threadIdx.x; i < n; i += 256) s += x[i] * x[i];
+    for (int o = 16; o; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
+    if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = s;
+    __syncthreads();
+    float t = 0.f;
+    for (int i = 0; i < 8; ++i) t += red[i];
+    const float sc = 1.0f / sqrtf(t / n + eps);
+    for (int i = threadIdx.x; i < n; i += 256) h[i] = x[i] * sc * W[i];
+}
+
+// H = silu(G) * U
+extern "C" __global__ void swiglu_f32(const float* __restrict__ G, const float* __restrict__ U, float* __restrict__ H, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) { float g = G[i]; H[i] = g / (1.0f + expf(-g)) * U[i]; }
+}

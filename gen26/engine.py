@@ -63,13 +63,27 @@ class Engine:
         self.n_past = 0
         self.prof = {}
         self.gpu = None
+        self.gf = None
+        self.draft = None
         self.kq_gpu_min = 24          # K-quant matmuls go to the GPU only for passes at least this wide
         self.on_gpu = set()
         self.cpu_frac_for = lambda cols: None   # per-pass CPU share policy (None = base share)
 
-    def enable_gpu(self, **kw):
+    def enable_gpu(self, glue=False, glue_ctx=512, draft_path=None, **kw):
         from gpu_exec import GpuIQ2
+        if draft_path is not None:     # GPU draft first; the 70B's VRAM residency gets what is left
+            from gpu_draft import GpuDraft
+            from gpu_wide import rt, check
+            self.draft = GpuDraft(draft_path)
+            free, total = c.c_size_t(), c.c_size_t(); check(rt.cudaMemGetInfo(c.byref(free), c.byref(total)))
+            kw.setdefault('raw_slots', 32); kw.setdefault('dec_slots', 2); kw.setdefault('max_cols', 64)
+            reserve = kw['raw_slots'] * 16e6 + 0.75e9          # ring + decode slots, glue buffers, KV cache, margin
+            kw.setdefault('resident_gb', max(0.0, (free.value - reserve) / 1e9))
+            kw['pin_skip'] = ('output.weight',)
         self.gpu = GpuIQ2(self, **kw)
+        if glue:                       # v3 pipeline: GPU-resident forward (exact glue kernels, KV cache in VRAM)
+            from gpu_forward import GpuForward
+            self.gf = GpuForward(self, ctx=glue_ctx)
         return self.gpu
 
     def quant_order(self):
@@ -185,6 +199,8 @@ class Engine:
         New K/V go to cache rows n_past+i; call commit() to keep a path."""
         cols = len(tokens)
         parents = list(range(-1, cols - 1)) if parents is None else list(parents)
+        if self.gf is not None:
+            return self.gf.forward(tokens, parents)
         P = self.n_past
         if P + cols > self.ctx: raise ValueError('context full')
         depth = []
@@ -224,6 +240,8 @@ class Engine:
 
     def commit(self, batch_indices):
         """Keep the given batch columns (a root-to-leaf chain, in order) as the new committed tokens."""
+        if self.gf is not None:
+            return self.gf.commit(batch_indices)
         P = self.n_past
         for j, b in enumerate(batch_indices):
             if b != j:

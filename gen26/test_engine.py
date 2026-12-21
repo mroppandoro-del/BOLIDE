@@ -18,7 +18,9 @@ def cmp(name, got, want):
 
 mode = sys.argv[1] if len(sys.argv) > 1 else 'all'
 if '--gpu' in sys.argv:
-    gx = e.enable_gpu(cpu_frac=float(sys.argv[sys.argv.index('--gpu') + 1]))
+    from pathlib import Path
+    gx = e.enable_gpu(cpu_frac=float(sys.argv[sys.argv.index('--gpu') + 1]), glue='--glue' in sys.argv or '--draftmode' in sys.argv,
+                      draft_path=(Path.home() / 'Downloads/Llama-3.2-3B-Instruct-Q4_K_S.gguf') if '--draftmode' in sys.argv else None)
     print(f'pinned IQ2 weights in {gx.load_s:.1f}s', flush=True)
 results = {}
 if mode in ('all', 'single'):

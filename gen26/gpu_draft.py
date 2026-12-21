@@ -1,0 +1,164 @@
+"""GPU draft model: Llama 3.2 3B Q4_K_S held in VRAM, same interface as spec.Draft (sync / tree).
+
+The draft only proposes tokens; the 70B verifies them exactly, so the draft may round differently from
+llama.cpp (f32 activations, dequantize-on-the-fly kernels in draft.cu). Attention, RoPE and the f16 KV cache
+reuse the glue.cu kernels. Logits of the last column are written straight into mapped host memory.
+"""
+import ctypes as c, sys
+from pathlib import Path
+import numpy as np
+from gguf import GGUFReader, GGMLQuantizationType
+from gguf.quants import dequantize
+import exact_ops as E
+from glue import Glue
+from gpu_wide import check, rt, cu, dmalloc, P, S, I, compile_module, ptr
+from gpu_forward import pinned
+from wide_tools import ROOT
+
+F = c.c_float
+GR = 2   # rows per warp in draft.cu gemv (#define GR)
+KIND = {'Q4_K': ('gemv_q4k', 144), 'Q5_K': ('gemv_q5k', 176), 'Q6_K': ('gemv_q6k', 210)}
+
+
+class GpuDraft:
+    def __init__(self, path, ctx=512, max_cols=64, stream=None):
+        r = GGUFReader(str(path))
+        f = lambda k: r.fields[k].parts[r.fields[k].data[0]].tolist()[0]
+        self.n_layer = f('llama.block_count'); self.n_embd = f('llama.embedding_length')
+        self.n_head = f('llama.attention.head_count'); self.n_kv = f('llama.attention.head_count_kv')
+        self.ff = f('llama.feed_forward_length'); self.hd = self.n_embd // self.n_head
+        self.eps = f('llama.attention.layer_norm_rms_epsilon'); self.base = f('llama.rope.freq_base')
+        self.t = {t.name: (t.tensor_type.name, [int(s) for s in t.shape], np.asarray(t.data)) for t in r.tensors}
+        self.rope_ff = np.ascontiguousarray(self.t['rope_freqs.weight'][2], np.float32) if 'rope_freqs.weight' in self.t else None
+        self.nv = self.t['token_embd.weight'][1][1]
+        self.ctx, self.max_cols = ctx, max_cols
+        self.mod, _ = compile_module((ROOT / 'gen26/draft.cu').read_bytes(), b'draft.cu')
+        self.gl = Glue()
+        self.fns = {}
+        self.st = stream
+        if self.st is None:
+            self.st = P(); check(rt.cudaStreamCreate(c.byref(self.st)))
+        # weights to VRAM
+        self.w = {}
+        for name, (kind, shape, data) in self.t.items():
+            if name in ('rope_freqs.weight',): continue
+            arr = np.ascontiguousarray(data)
+            if kind == 'F32': arr = arr.astype(np.float32)
+            d = dmalloc(arr.nbytes); check(rt.cudaMemcpy(d, P(arr.ctypes.data), S(arr.nbytes), 1))
+            self.w[name] = d
+        self.kvd = self.n_kv * self.hd
+        L = self.n_layer
+        self.Kc = dmalloc(L * ctx * self.kvd * 2); self.Vc = dmalloc(L * self.kvd * ctx * 2)
+        m, E_, FF = max_cols, self.n_embd, self.ff
+        self.X = dmalloc(m * E_ * 4); self.H = dmalloc(m * FF * 4); self.A = dmalloc(m * E_ * 4)
+        self.Q = dmalloc(m * E_ * 4); self.K = dmalloc(m * self.kvd * 4); self.V = dmalloc(m * self.kvd * 4)
+        self.G = dmalloc(m * FF * 4); self.U = dmalloc(m * FF * 4); self.O = dmalloc(m * E_ * 4)
+        self.hlog = pinned((self.nv,), np.float32)
+        self.hX = pinned((m, E_), np.float32)
+        self.hmeta = pinned((4 * m + 2 * m * ctx + 16,), np.int32); self.dmeta = dmalloc(self.hmeta[1].nbytes)
+        self.hcs = pinned((m, self.hd), np.float32); self.dcs = dmalloc(m * self.hd * 4)
+        self._rope = {}
+        self.n_past = 0
+        self.cache = []
+
+    def f(self, name):
+        if name not in self.fns: self.fns[name] = ptr(cu.cuModuleGetFunction, self.mod, name.encode())
+        return self.fns[name]
+
+    def launch(self, name, grid, block, args):
+        vals = [a if isinstance(a, (P, I, F)) else P(a.value) for a in args]
+        prm = (P * len(vals))(*(c.addressof(v) for v in vals))
+        g = grid if isinstance(grid, tuple) else (grid, 1, 1)
+        check(cu.cuLaunchKernel(self.f(name), g[0], g[1], g[2], block, 1, 1, 0, self.st, prm, None), name)
+
+    def mm(self, name, x, y, cols, ldx, ldy):
+        kind, shape, _ = self.t[name]
+        fn, bs = KIND[kind]
+        n, rows = shape
+        self.launch(fn, (-(-rows // (8 * GR)), -(-cols // 8), 1), 256, [self.w[name], x, y, I(n // 256), I(rows), I(cols), I(ldx), I(ldy)])
+
+    def rope_table(self, p):
+        """cos/sin table for position p with this model's own rope factors (not exact_ops' shared cache)."""
+        if p not in self._rope:
+            crt = E._crt
+            theta_scale = crt.powf(np.float32(self.base), np.float32(-2.0) / np.float32(self.hd))
+            theta = np.float32(p); cs = np.empty(self.hd, np.float32)
+            for i0 in range(0, self.hd, 2):
+                ff = np.float32(1.0) if self.rope_ff is None else np.float32(self.rope_ff[i0 // 2])
+                t = np.float32(theta / ff)
+                cs[i0] = crt.cosf(t); cs[i0 + 1] = crt.sinf(t)
+                theta = np.float32(theta * np.float32(theta_scale))
+            self._rope[p] = cs
+        return self._rope[p]
+
+    def _forward(self, tokens):
+        """Append a chain of tokens at n_past; returns logits after the last one (mapped host view)."""
+        cols = len(tokens); P0 = self.n_past
+        assert cols <= self.max_cols and P0 + cols <= self.ctx
+        gl, st, E_ = self.gl, self.st, self.n_embd
+        meta = self.hmeta[1]
+        offs = np.zeros(cols + 1, np.int32); offs[1:] = np.cumsum(np.arange(P0 + 1, P0 + cols + 1))
+        flat = np.concatenate([np.arange(P0 + i + 1, dtype=np.int32) for i in range(cols)])
+        meta[:cols] = np.arange(P0, P0 + cols, dtype=np.int32)
+        meta[cols:2 * cols + 1] = offs
+        meta[2 * cols + 1:2 * cols + 1 + flat.size] = flat
+        gl.copy(self.dmeta, self.hmeta[0], (2 * cols + 1 + flat.size) * 4, st)
+        d_dst, d_offs, d_flat = (P(self.dmeta.value + 4 * o) for o in (0, cols, 2 * cols + 1))
+        for i in range(cols): self.hcs[1][i] = self.rope_table(P0 + i)
+        gl.copy(self.dcs, self.hcs[0], cols * self.hd * 4, st)
+        kind, _, emb = self.t['token_embd.weight']
+        self.hX[1][:cols] = dequantize(emb[np.asarray(tokens)], GGMLQuantizationType[kind]).reshape(cols, E_)
+        gl.copy(self.X, self.hX[0], cols * E_ * 4, st)
+        lpmax = -(-(P0 + cols) // 32) * 32
+        scale = float(np.float32(1.0) / np.sqrt(np.float32(self.hd)))
+        for l in range(self.n_layer):
+            pre = f'blk.{l}.'
+            self.launch('rmsnorm_f32', cols, 256, [self.X, self.w[pre + 'attn_norm.weight'], self.H, I(E_), F(self.eps)])
+            self.mm(pre + 'attn_q.weight', self.H, self.Q, cols, E_, E_)
+            self.mm(pre + 'attn_k.weight', self.H, self.K, cols, E_, self.kvd)
+            self.mm(pre + 'attn_v.weight', self.H, self.V, cols, E_, self.kvd)
+            Kl = P(self.Kc.value + l * self.ctx * self.kvd * 2); Vl = P(self.Vc.value + l * self.kvd * self.ctx * 2)
+            gl.rope_kv(self.Q, self.K, self.V, self.dcs, d_dst, cols, self.n_head, self.n_kv, self.hd, Kl, Vl, self.ctx, st)
+            gl.attn(self.Q, Kl, Vl, d_flat, d_offs, cols, self.n_head, self.n_kv, self.hd, self.ctx, lpmax, scale, self.A, st)
+            self.mm(pre + 'attn_output.weight', self.A, self.O, cols, E_, E_)
+            gl.add(self.X, self.O, cols * E_, st)
+            self.launch('rmsnorm_f32', cols, 256, [self.X, self.w[pre + 'ffn_norm.weight'], self.H, I(E_), F(self.eps)])
+            self.mm(pre + 'ffn_gate.weight', self.H, self.G, cols, E_, self.ff)
+            self.mm(pre + 'ffn_up.weight', self.H, self.U, cols, E_, self.ff)
+            self.launch('swiglu_f32', -(-cols * self.ff // 256), 256, [self.G, self.U, self.H, I(cols * self.ff)])
+            self.mm(pre + 'ffn_down.weight', self.H, self.O, cols, self.ff, E_)
+            gl.add(self.X, self.O, cols * E_, st)
+        last = P(self.X.value + (cols - 1) * E_ * 4)
+        self.launch('rmsnorm_f32', 1, 256, [last, self.w['output_norm.weight'], self.H, I(E_), F(self.eps)])
+        out = 'output.weight' if 'output.weight' in self.t else 'token_embd.weight'
+        self.mm(out, self.H, self.hlog[0], 1, E_, self.nv)
+        check(rt.cudaStreamSynchronize(st))
+        self.n_past = P0 + cols
+        return self.hlog[1]
+
+    def sync(self, seq):
+        """Make the draft cache hold exactly seq; return logits after its last token."""
+        n = 0
+        while n < min(len(self.cache), len(seq) - 1) and self.cache[n] == seq[n]: n += 1
+        self.cache = self.cache[:n]; self.n_past = n
+        lg = None
+        while n < len(seq):
+            chunk = seq[n:n + self.max_cols]; lg = self._forward(chunk); self.cache += chunk; n += len(chunk)
+        return lg
+
+    def tree(self, seq, depth, width, min_p=0.0, min_depth=2):
+        """Same contract as spec.Draft.tree."""
+        lg = self.sync(seq).copy()
+        tokens, parents, parent = [], [], 0
+        for d in range(depth):
+            top = np.argsort(-lg)[:width] if width > 1 else [int(np.argmax(lg))]
+            base = len(tokens) + 1
+            for t in top:
+                tokens.append(int(t)); parents.append(parent)
+            parent = base
+            if min_p > 0 and d + 1 >= min_depth:
+                z = lg - lg[top[0]]
+                if 1.0 / np.exp(z.astype(np.float64)).sum() < min_p: break
+            if d < depth - 1:
+                lg = self._forward([int(top[0])]).copy(); self.cache.append(int(top[0]))
+        return tokens, parents

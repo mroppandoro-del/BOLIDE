@@ -31,7 +31,7 @@ def mk_event():
 
 
 class GpuIQ2:
-    def __init__(self, eng, chunk_mb=16, raw_slots=40, dec_slots=4, cpu_frac=0.2, resident_gb=1.8, max_cols=128):
+    def __init__(self, eng, chunk_mb=16, raw_slots=40, dec_slots=4, cpu_frac=0.2, resident_gb=1.8, max_cols=128, pin_skip=()):
         self.eng, self.cpu_frac = eng, cpu_frac
         self.g = V3()
         t0 = time.perf_counter()
@@ -59,7 +59,7 @@ class GpuIQ2:
             self.dev[k] = d; budget -= nbytes
         self.host = {}
         for k in names:
-            if k not in self.dev:
+            if k not in self.dev and k not in pin_skip:     # pin_skip: computed on the CPU from the mapped file
                 self.host[k] = pinned_copy(eng.t[k][2][self.cpu_rows(k):])
         self.load_s = time.perf_counter() - t0
         slot_bytes = max(self.chunk_rows[k] * self.rb[k] for k in names)
@@ -80,6 +80,7 @@ class GpuIQ2:
         self.n_raw = 0
         self.pre, self.next_items, self.n_next = [], [], 0   # cross-pass prefetch
         self.prof_pre = 0
+        self.match_tiles = True
         self.fused_max = 16   # v4 (4x16, one column slot) beats v3 decode+product up to 16 columns
         self.xa = dmalloc(max_cols * 28672); self.xd = dmalloc(max_cols * 112 * 4); self.xb = dmalloc(max_cols * 112 * 64)
         self.dy = dmalloc(max_cols * 128256 * 4)
@@ -193,7 +194,11 @@ class GpuIQ2:
             self.n_dec += 1
 
     def _fused(self, src, nb, nr, cols, y, ld, stream):
-        MR, MC, RS, QB = (4, 4, 32, 4) if cols <= 4 else (4, 16, 32, 2)   # best measured v5 tilings (bench_v4.py)
+        if cols <= 4: MR, MC, RS, QB = (2, 4, 32, 4) if (nb >= 64 and self.match_tiles) else (4, 4, 32, 4)
+        elif not self.match_tiles: MR, MC, RS, QB = 4, 16, 32, 2         # best fixed v5 tilings (bench_v4.py)
+        else:   # width-matched: MC = cols (no duplicate columns); long-K, few-row chunks (ffn_down) get 2-row tiles
+            MR, MC, RS, QB = (2, min(cols, 16), 32, 4) if nb >= 64 else (4, min(cols, 16), 32, 2)
+            if MR == 4 and MC == 16: QB = 2
         f = self.g.f(f'wide5_{MR}_{MC}_{RS}_{QB}')
         args = [P(src.value), P(self.xa.value), P(self.xd.value), P(y.value), P(self.g.lut.value), I(nb), I(nr), I(cols), I(ld)]
         prm = (P * 9)(*(c.addressof(v) for v in args))

@@ -51,15 +51,18 @@ class CU:
 
 
 gpu_exec.rt, gpu_exec.cu = RT(), CU()
+import glue as _glue, gpu_forward as _gf
+_glue.cu = CU(); _gf.rt = RT()
 import gpu_v3
 gpu_v3_rt = getattr(gpu_v3, 'cu', None)
 
 e = Engine(threads=8)
-g = e.enable_gpu(cpu_frac=0.2)
+GLUE = '--glue' in sys.argv
+g = e.enable_gpu(cpu_frac=0.2, glue=GLUE)
 prefix = [128000, 791, 6864, 315, 9822, 374]
 e.forward(prefix); e.commit(list(range(len(prefix))))
 names = {g.copy_s.value: 'copy', g.dec_s.value: 'dec', g.comp_s.value: 'comp'}
-for N in [int(a) for a in sys.argv[1:]] or [2, 9]:
+for N in [int(a) for a in sys.argv[1:] if a.isdigit()] or [2, 9]:
     toks = [1000 + i for i in range(N)]; par = [-1] + list(range(N - 1))
     e.forward(toks, par)
     log.clear(); used = 0
