@@ -5,12 +5,7 @@
  "overlap": false,
  "glue": true,
  "gpu_draft": true,
- "cpu_frac": {
-  "ffn_gate": 0.3,
-  "ffn_up": 0.3,
-  "ffn_down": 0.34,
-  "default": 0.28
- },
+ "cpu_frac": 0.27,
  "threads": 12,
  "adaptive": false,
  "branch": null,
@@ -21,46 +16,46 @@
    "tokens_per_pass": 4.12,
    "passes": 8,
    "predraft_hits": 0,
-   "verify_s": 1.266,
+   "verify_s": 1.268,
    "mean_depth": 8.0,
-   "bolide_tps": 2.669,
+   "bolide_tps": 2.67,
    "stock_tps": 0.543,
-   "speedup": 4.91
+   "speedup": 4.92
   },
   "code": {
    "exact": true,
    "tokens_per_pass": 7.2,
    "passes": 5,
    "predraft_hits": 0,
-   "verify_s": 1.253,
+   "verify_s": 1.233,
    "mean_depth": 8.0,
-   "bolide_tps": 4.718,
+   "bolide_tps": 4.736,
    "stock_tps": 0.558,
-   "speedup": 8.45
+   "speedup": 8.49
   },
   "explain": {
    "exact": true,
    "tokens_per_pass": 8.0,
    "passes": 5,
    "predraft_hits": 0,
-   "verify_s": 1.226,
+   "verify_s": 1.225,
    "mean_depth": 8.0,
-   "bolide_tps": 5.368,
+   "bolide_tps": 5.332,
    "stock_tps": 0.559,
-   "speedup": 9.6
+   "speedup": 9.54
   },
   "qa": {
    "exact": true,
    "tokens_per_pass": 7.4,
    "passes": 5,
    "predraft_hits": 0,
-   "verify_s": 1.228,
+   "verify_s": 1.247,
    "mean_depth": 8.0,
-   "bolide_tps": 4.935,
+   "bolide_tps": 4.85,
    "stock_tps": 0.568,
-   "speedup": 8.69
+   "speedup": 8.54
   }
  },
- "geo_mean_tps": 4.274,
+ "geo_mean_tps": 4.252,
  "all_exact": true
 }

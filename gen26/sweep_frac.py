@@ -5,7 +5,7 @@ from engine import Engine
 import json
 frac = json.loads(sys.argv[1]) if sys.argv[1].startswith('{') else float(sys.argv[1]); threads = int(sys.argv[2])
 e = Engine(threads=threads)
-e.enable_gpu(cpu_frac=frac, glue=True, draft_path=Path.home() / 'Downloads/Llama-3.2-3B-Instruct-Q4_K_S.gguf')
+e.enable_gpu(cpu_frac=frac, glue=True, draft_path=Path(__import__('os').environ.get('BOLIDE_DRAFT', str(Path.home() / 'Downloads/Llama-3.2-3B-Instruct-Q4_K_S.gguf'))))
 p = [128000, 791, 6864, 315, 9822, 374]; e.forward(p); e.commit(list(range(6)))
 out = []
 for N in [int(x) for x in sys.argv[3].split(",")] if len(sys.argv) > 3 else (9, 13):

@@ -110,7 +110,7 @@ The prompt is repetitive, so acceptance here is high. Pass cost (GPU streaming, 
 
 ## Measured: varied prompts (honest benchmark)
 
-`python gen26/bench_spec.py --ref` records stock llama.cpp greedy continuations, one token per decode: 32 tokens, raw prompts, CPU, same settings as above. `python gen26/bench_spec.py --depth 8 --gpu 0.27 --gpu-draft --threads 12` regenerates them with BOLIDE exact tree speculation (v3 pipeline, below). **Every continuation matched the stock token IDs.**
+`python gen26/bench_spec.py --ref` records stock llama.cpp greedy continuations, one token per decode: 32 tokens, raw prompts, CPU, same settings as above. `python gen26/bench_spec.py --depth 8 --gpu 0.27 --gpu-draft --threads 12` (3B draft; add `--draft PATH` for the 1B, below) regenerates them with BOLIDE exact tree speculation (v3 pipeline, below). **Every continuation matched the stock token IDs.**
 
 | Prompt | Stock llama.cpp t/s | BOLIDE t/s (depth 8) | Tokens per pass | Speedup |
 |---|---:|---:|---:|---:|
@@ -135,7 +135,8 @@ How the geometric mean moved (same prompts, same draft model, depth 8; every run
 | + occupancy-capped IQ2 tiles (`wide5L`, two CTAs per SM) and 12 CPU threads* | 3.596 |
 | + fused K-quant kernels (`kfused`: Q2_K/Q4_K decoded from raw blocks in registers), norm squares staged in shared memory, CPU share 0.22 | 3.961 |
 | + persistent Rust worker pool for the CPU rows (`share_run`, 16 threads, 32-row chunks from an atomic counter), wide exact Q5_K output kernel, CPU share 0.27 | 4.297 |
-| + 200 MB more 70B weights resident in VRAM (smaller safety margin; about 70 MB stays free) | **4.333** |
+| + 200 MB more 70B weights resident in VRAM (smaller safety margin; about 70 MB stays free) | 4.333 |
+| + **Llama 3.2 1B Q4_K_M draft** instead of the 3B (14 ms per token instead of 29; 1.1 GB more 70B weights resident) | **4.685** |
 
 \* Measured from the console log; its result file was overwritten by a later run.
 
@@ -179,6 +180,17 @@ GPU time per 9-node pass, by kernel (`timeline.py --draftmode`): fused IQ2 903 m
 Single-thread timing (`bench_cpu1.py`) shows the CPU IQ2 kernel costs about 140 cycles of decode per row block plus about 15 cycles per column, which is close to the `maddubs`/`madd` port limit. The loss was in threading. Equal Python jobs on 12 threads over 8 cores left hyperthread-paired cores finishing last, and every matmul group waited for them. `share_run` keeps 16 Rust workers alive and hands out 32-row chunks from an atomic counter, one call per group. One group (two 15 MB CPU shares) at 9 columns takes 4.19 ms instead of 6.5 ms (7.2 vs 4.6 GB/s); results are identical by construction. The 70B output projection (Q5_K, 722 MB, on the CPU) now uses `q5k_rows`, which decodes each row block once for all columns (bit-exact against stock `vec_dot`, `test_q5k.py`), and runs on the same pool. With the faster CPU side the best CPU share rises from 0.22 to 0.27. A 9-node pass takes 1.23 s, 11 nodes 1.30 s, 12 nodes 1.39 s.
 
 Also tried: a CPU kernel on a pre-expanded 4-bit format of the CPU's rows (one `pshufb` per 32 weights, bit-exact, `iq2_to_nib` and `wide_nib_rows_v` in `wide.rs`). It is only 15% faster at 9 columns, because decode is not the main CPU cost, and it needs 7 GB of RAM, so it is not used.
+
+## Measured: a 1B draft
+
+`Llama-3.2-1B-Instruct-Q4_K_M.gguf` (0.81 GB, `bartowski/Llama-3.2-1B-Instruct-GGUF`) has exactly the same 128,256 tokens as the 3B and the 70B, and only Q4_K/Q6_K tensors, so the GPU draft runs it unchanged (`--draft PATH`). It drafts at 14 ms per token against 29 ms for the 3B. It frees about 1.1 GB of VRAM, which goes to 70B residency: a 9-node pass falls from about 1.22 to 1.16 s. Acceptance drops a little on story (3.67 vs 4.12 tokens per pass) and explanation (6.6 vs 8.0), and holds on code (7.2) and Q&A (7.4).
+
+| Draft, depth 8, CPU share 0.27 | Story | Code | Explanation | Q&A | Geo mean |
+|---|---:|---:|---:|---:|---:|
+| Llama 3.2 3B Q4_K_S | 2.754 | 4.828 | 5.330 | 4.974 | 4.333 |
+| Llama 3.2 1B Q4_K_M | 2.851 | 5.609 | 5.147 | 5.851 | **4.685** |
+
+All token-identical to stock. With the 1B, depth 10 gives 4.204 and depth 12 gives 4.068, because passes beyond 9 nodes push the CPU share up. CPU share 0.22/0.25/0.27/0.30 gives 1.191/1.154/1.136/1.131 s per 9-node pass, so 0.27 stays.
 
 ## Measured: the remaining walls
 
