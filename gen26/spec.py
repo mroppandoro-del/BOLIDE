@@ -84,10 +84,11 @@ def main():
     ap.add_argument('--lookup', action='store_true', help='try free prompt-lookup drafting before the 3B draft')
     ap.add_argument('--overlap', action='store_true', help='pre-draft the next chain while the target verifies')
     ap.add_argument('--gpu', type=float, default=-1, help='CPU share of IQ2 rows; <0 disables GPU')
+    ap.add_argument('--draft', default=None, help='draft GGUF path (same tokenizer); default: the 3B Q4_K_S in Downloads')
     ap.add_argument('--gpu-draft', action='store_true', help='fastest measured setup: GPU-resident 70B forward + 3B draft in VRAM (use --gpu 0.27 --depth 8 --width 1)')
     ap.add_argument('--ref', default=str(ROOT / 'gen26/results/ref_logits_long.npz'))
     a = ap.parse_args()
-    dpath = Path.home() / 'Downloads/Llama-3.2-3B-Instruct-Q4_K_S.gguf'
+    dpath = Path(a.draft) if a.draft else Path.home() / 'Downloads/Llama-3.2-3B-Instruct-Q4_K_S.gguf'
     from engine import Engine
     eng = Engine(threads=12 if a.gpu_draft else 8)
     if a.gpu_draft:
