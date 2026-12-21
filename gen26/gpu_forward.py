@@ -73,7 +73,8 @@ class GpuForward:
         self.hcs = pinned((m, e.hd), np.float32); self.dcs = dmalloc(m * e.hd * 4)
         self.hX = pinned((m, F), np.float32); self.hH = pinned((m, F), np.float32)
         self.eq = mk_event()
-        self.share_threads = 16          # persistent Rust workers incl. hyperthreads (fixed at first use)
+        import os
+        self.share_threads = int(os.environ.get("BOLIDE_SHARE_THREADS", 16))   # persistent Rust workers incl. hyperthreads (fixed at first use)
         eng.lib.share_run.argtypes = [c.c_void_p, c.c_size_t, c.c_size_t, c.c_void_p, c.c_void_p, c.c_size_t, c.c_void_p,
                                       c.c_void_p, c.c_int, c.c_size_t]
         eng.lib.share_run.restype = None
