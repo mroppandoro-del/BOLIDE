@@ -295,6 +295,18 @@ At 150 tokens of context a 13-node pass took 1.50 s instead of 1.255 s, almost a
 
 With `attn2` a 13-node pass at 128 tokens takes about 1.27 s instead of 1.40, and the 128-token suite gains 9% (4.119 to 4.488). Three 32-token runs gave 5.185 (draft still on `attn`), 5.069 and 5.208; the spread is the laptop's thermal variance.
 
+## Measured: the cycle at 5.2 t/s
+
+One cycle at the current best (12-node best-first tree, 13-node verify pass, CPU share 0.22 at that width), from `timeline.py` and the pass profiler:
+
+| Part | Time | What bounds it |
+|---|---:|---|
+| Draft tree (1B on the GPU) | about 0.14 s | 12 sequential single-column draft steps, each about 11.7 ms (the draft's VRAM reads at 81 to 90 GB/s plus small kernels) |
+| Verify pass | 1.23 to 1.29 s | PCIe copy stream busy 1,125 ms (12.87 GB at 11.44 GB/s) and GPU compute busy 1,156 ms (`wide6S` 979 ms) of 1,288 ms; the CPU share computes 22% of the IQ2 rows in about 0.82 s and waits about 0.2 s for activations |
+| Output projection (end of the pass) | about 0.08 s | 722 MB of Q5_K on the CPU, 13 columns; the GPU and PCIe mostly idle |
+
+Every resource is near its limit in its phase: PCIe and the GPU's integer throughput during the pass, the CPU share at its sustained clock, the draft at the GPU's memory bandwidth. Re-sweeping the CPU share after `attn2` left it unchanged (13 nodes: 0.22 and 0.24 both 1.23 s, 0.26 1.31 s; 10 nodes: 0.27 best at 1.14 s). Moving part of the output projection to the GPU would add its bytes to the PCIe stream or take VRAM from 70B weights, for an expected net gain under 2%, so it was not built. 15-node trees lose (5.208 to 4.672 on 32 tokens; passes of 1.6 to 1.75 s).
+
 ## Measured: a draft head on the 70B's own hidden states (pilot)
 
 A draft that reads the 70B's state could agree with it more often than a separate 1B model, and could be far smaller. `GpuForward.capture` (off by default) exposes the normed final hidden states of a pass; `eagle_collect.py` runs the exact engine over local English text (installed packages' long descriptions) in 64-token chunks and stores per position the token, the 70B's greedy choice and the hidden state (fp16). It produces 8.2 tokens per second. `eagle_train.py` (CPU PyTorch) trains an EAGLE-style head: the next hidden state is predicted from the current one and the next token's embedding (projection to 1,024, a 2,048-wide MLP, residual), and scored through the 70B's own output rows for the 32,768 most frequent tokens of the training split.
