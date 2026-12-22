@@ -28,4 +28,10 @@ machines are noisy, so a ratio is given only when every round agrees, and none o
 | Windows arm64, Cobalt 100 | 42.1 (unsteady) | stock |
 | macOS arm64, M1, CPU only | 50.9 (unsteady) | stock |
 
-The macOS unit tests did not run: GitHub had no machine free. The tool did answer a question there with the real model.
+The macOS unit tests did not run the first time, because GitHub had no machine free; they passed in the next run.
+
+**Speed, Llama 3.2 3B Q4_K_S with the 1B available as a draft: no gain either** ([run 51090410915](https://github.com/mroppandoro-del/BOLIDE/actions/runs/51090410915),
+commit 42848d8). The tool kept the stock settings on all four machines that ran: Linux x64 on an EPYC 9V74 (15.5 tokens/s), Windows x64 on a Xeon
+8573C (9.5), Linux arm64 (21.2) and Windows arm64 (19.8). GitHub had no Mac free for this one.
+
+So far the tool has shown no speedup without a GPU.

@@ -106,6 +106,9 @@ def report(d):
     if d['tool']:
         c = d['tool']['config']; own = c['args'][len(STOCK):] if c['args'][:len(STOCK)] == STOCK else c['args']
         lines.append(f'BOLIDE chose `{c["name"]}`' + (f': `{" ".join(own)}`' + (f', draft {Path(c["draft"]).name}' if c['draft'] else '') if own else ', the stock settings. There is nothing to compare; only the noise check ran') + '.')
+        t = d['tool']; tried = sorted(t['table'].items(), key=lambda x: -x[1]['speedup'])
+        lines += ['', 'Tried while tuning (quick single runs, whole answers, on the tool\'s own prompts): ' + ', '.join(f'`{n}` {v["speedup"]:.2f}x' for n, v in tried) + '.']
+        if t['failed']: lines.append('Did not run: ' + ', '.join(f'`{n}` ({str(e)[:80]})' for n, e in t['failed'].items()) + '.')
     if rounds:
         keys = list(rounds[0]['stock']); roles = [c for c in ('stock', 'bolide', 'control') if c in rounds[0]]
         ratio = lambda r, c: '' if c == 'stock' else f'{one_round(r["stock"], r[c], "decode"):.3f}x'
