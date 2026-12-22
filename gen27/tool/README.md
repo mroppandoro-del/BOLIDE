@@ -14,8 +14,9 @@ fastest, and serves an OpenAI-compatible API.
 Python (tested with 3.11) and `llama-server` (written for b13602). No packages. `--` passes further options to llama-server.
 Profiles and logs go to `%LOCALAPPDATA%/bolide` (or `BOLIDE_CACHE`).
 
-**Status: no model has been run through this tool yet.** Every part is tested against a simulated machine and a fake
-llama-server only.
+**Status: experimental.** On GitHub's hosted Linux, Windows and macOS machines (CPU only) it tuned and served Llama 3.2 1B and kept the stock
+settings, because nothing was faster. It has not been measured on a PC with a GPU yet. Most parts are tested against a simulated machine and a fake
+llama-server.
 
 ## How it works
 
