@@ -45,6 +45,6 @@ macOS) shows that the draft model ran and did not pay. Best of its four settings
 | Windows arm64, Cobalt 100 | 0.85x | 0.73x to 0.99x |
 | macOS arm64, M1, CPU only | 0.76x | 0.84x to 1.01x |
 
-These are noisy single runs: settings that change nothing without a GPU still came out between 0.84x and 1.01x.
+These are noisy single runs: `fill`, which should change nothing without a GPU, still came out between 0.93x and 1.00x.
 
 So far the tool has shown no speedup without a GPU.
