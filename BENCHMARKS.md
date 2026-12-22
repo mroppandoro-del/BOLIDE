@@ -15,7 +15,7 @@ Across four CPU models, shared-document sessions ran **1.67x faster** and follow
 
 Each row compares the same model with and without BOLIDE's aligned prefix reuse on a Xeon E-2286M running Windows. All four used llama-cpp-python 0.3.18 on CPU, six threads, a 512-token context and 64-token batches. Each session asked three different questions about the same document and generated eight greedy tokens per answer. The first request starts with empty KV. The next two reuse 128 tokens when enabled.
 
-The four sessions per model ran in fresh, reuse, reuse, fresh order after warmup. Each ratio divides the baseline time by the reuse time for the same requests. The aggregate is the geometric mean of four model ratios. Times exclude startup, tokenization and display. These short runs are sensitive to background load. They measure repeated-document use. Unrelated prompts receive no prefix benefit.
+The four sessions per model ran in fresh, reuse, reuse, fresh order after warmup. Each ratio divides the baseline time by the reuse time for the same requests. The aggregate is the geometric mean of four model ratios. Times exclude startup, tokenization and display. These short runs are sensitive to background load. They measure repeated-document use. Unrelated prompts receive no prefix benefit. The baseline has reuse switched off; llama.cpp's server reuses a shared prompt prefix by default, so these ratios are not a gain over it.
 
 ## Memory and storage
 

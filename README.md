@@ -4,7 +4,7 @@
 
 BOLIDE runs local GGUF and SafeTensors models. It can reuse completed prompt batches across related GGUF requests, size the native KV cache for short requests and archive model files in independently recoverable blocks. A specialized Windows extension shares selected matrix operations between an AVX2 CPU and a CUDA GPU.
 
-**Ask follow-up questions with less waiting.** Across four CPU models, BOLIDE completed three-question document sessions **1.67× faster**. Follow-up answers were **2.54× faster**, with **74% less time to the first token**. All 24 paired answers matched the baseline exactly.
+**Ask follow-up questions with less waiting.** Across four CPU models, BOLIDE completed three-question document sessions **1.67× faster**. Follow-up answers were **2.54× faster**, with **74% less time to the first token**. All 24 paired answers matched the baseline exactly. The baseline is the same runner with prompt reuse switched off; llama.cpp's own server also reuses a shared prompt prefix by default, so expect little or no gain over it.
 
 [Install and chat](#install-and-chat-on-windows) · [Benchmark methods and raw data](BENCHMARKS.md) · [Native acceleration](NATIVE.md)
 
@@ -34,7 +34,7 @@ A **19.10 GB Llama 3.3 70B Instruct IQ2_XXS** model ran on a machine with a **4 
 | Decode throughput | 0.888 tokens/s | **1.712 tokens/s (+93%)** |
 | Mean response time | 42.41 s | **24.50 s** |
 
-This separate [experimental setup](NATIVE.md) used a 3B draft model and four short prompts. It requires extra memory and a compatible native build. The standard Windows installer uses the CPU backend. The 70B run remained much slower than the separate 3B reference of 47.06 tokens/s.
+**This path does not currently start:** it depends on a specific Ollama library build that Ollama's auto-update has since replaced. This separate [experimental setup](NATIVE.md) used a 3B draft model and four short prompts. It requires extra memory and a compatible native build. The standard Windows installer uses the CPU backend. The 70B run remained much slower than the separate 3B reference of 47.06 tokens/s.
 
 ### Memory, storage and exactness
 
@@ -57,7 +57,7 @@ That makes exact tree speculation possible. A 3B draft proposes tokens, and the 
 | Stock llama.cpp, CPU | 0.50 | reference |
 | BOLIDE exact tree speculation (depth-6 draft chain, CPU + GPU) | 1.29 | identical token IDs |
 
-On four varied prompts (story, code, explanation, Q&A; 32 tokens each), BOLIDE averaged **4.70 tokens/s against 0.61 for stock CPU-only llama.cpp, 7.7x (geometric mean, best of three runs)** with a Llama 3.2 1B draft and 12-node best-first draft trees; on 128 tokens each it averaged **4.40 tokens/s, 7.2x**. These are decode speeds for the requested tokens; prompt processing is excluded. Earlier versions of this page reported 5.21 tokens/s and 9.3x, which counted tokens committed past the requested length and a stock timing that included start-up cost. The current pipeline keeps the whole 70B forward on the GPU with exact kernels (the CPU computes about a quarter of the IQ2 rows) and runs the draft model from VRAM. Every continuation was token-identical to stock greedy decoding. See [gen26/README.md](gen26/README.md) for kernels, measurements, tests and limits.
+On four varied prompts (story, code, explanation, Q&A; 32 tokens each), BOLIDE averaged **4.70 tokens/s against 0.61 for stock CPU-only llama.cpp, 7.7x (geometric mean, best of three runs)** with a Llama 3.2 1B draft and 12-node best-first draft trees; on 128 tokens each it averaged **4.40 tokens/s, 7.2x**. These are decode speeds for the requested tokens; prompt processing is excluded. The 0.61 baseline uses no GPU. The unmodified CPU + GPU runner in the table above reached 0.888 tokens/s on different prompts, which would make the ratio about 5.3x; a GPU-assisted baseline with a current llama.cpp build has not been measured yet. Earlier versions of this page reported 5.21 tokens/s and 9.3x, which counted tokens committed past the requested length and a stock timing that included start-up cost. The current pipeline keeps the whole 70B forward on the GPU with exact kernels (the CPU computes about a quarter of the IQ2 rows) and runs the draft model from VRAM. Every continuation was token-identical to stock greedy decoding. See [gen26/README.md](gen26/README.md) for kernels, measurements, tests and limits.
 
 ## Install and chat on Windows
 

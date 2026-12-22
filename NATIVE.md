@@ -10,6 +10,8 @@ The source was [bartowski Llama 3.3 70B Instruct IQ2_XXS](https://huggingface.co
 
 The tested machine used a Xeon E-2286M, 12 target threads, 6 draft threads, 512 context, 64-token prompt batches and 11 GPU units including the output head. Start with about 3.8 GiB free VRAM and 23 GiB available RAM to reproduce placement. Check --plan before running. Other applications can reduce available memory and change placement or prevent loading.
 
+**Status, December 2026:** this path does not start with current Ollama installations. Ollama's auto-update replaced the exact library build that the version checks require. The measurements below were made before that.
+
 The native path expects the Ollama libraries in the per-user Windows installation. Exact binary hashes are in gen23/runtime.py and gen25/extension.py. The build needs Rust with the Windows GNU target, PowerShell, curl and tar. It fetches digest-checked [llama.cpp headers](https://github.com/ggml-org/llama.cpp/tree/aa16847d7/ggml) and local Zig 0.14.1. CUDA uses the installed runtime and NVRTC. Other Ollama versions may require the portable path. Avoid bypassing ABI checks.
 
     ./gen25/build_all.ps1
