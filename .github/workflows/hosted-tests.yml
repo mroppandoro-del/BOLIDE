@@ -1,0 +1,163 @@
+# Standard runners, free for public repositories, no GPU:
+#   https://docs.github.com/en/actions/reference/runners/github-hosted-runners
+name: hosted-tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: Models for the speed job
+        type: choice
+        default: '["llama3.2-1b"]'
+        options: ['["llama3.2-1b"]', '["llama3.2-3b"]', '["llama3.2-1b","llama3.2-3b"]']
+      rounds:
+        description: Rounds per speed job (3 or more)
+        type: number
+        default: 5
+  push:
+    branches: [main, gen27-preview]
+    paths:
+      - gen27/engine/**
+      - gen27/tool/**
+      - gen27/ci/**
+      - gen27/truth/holdout.py
+      - .github/workflows/hosted-tests.yml
+
+permissions: {}
+
+concurrency:
+  group: hosted-tests-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+env:
+  PYTHONUTF8: '1'
+  RUST: 1.99.1            # the version kwide.rs is compiled with on the development PC
+
+jobs:
+  unit:
+    name: unit tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, ubuntu-24.04-arm, windows-11-arm, macos-15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -W ignore test_tool.py -v
+        working-directory: gen27/tool
+
+  exactness:
+    name: exact rows (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - run: |
+          python -m pip install --no-deps --require-hashes --only-binary :all: -r gen27/ci/requirements.txt
+      - name: Model cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: gen27/ci/models
+          key: gguf-llama3.2-1b-v1            # raise the number when pins.json changes a model; fetch.py checks SHA-256 every time
+          enableCrossOsArchive: true
+      - run: python gen27/ci/fetch.py --llama --model llama3.2-1b
+      - name: Chat endpoint with a stand-in engine
+        run: cd gen27/engine && python -W ignore test_serve.py -v
+      - name: Build kwide.rs
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --no-self-update
+          mkdir -p .deps/g27
+          rustc "+$RUST" --edition=2021 --crate-type cdylib -O -C target-cpu=haswell -C panic=abort -C strip=symbols \
+            gen27/engine/kwide.rs -o .deps/g27/kwide.dll
+      - name: Compare rows
+        run: |
+          mkdir -p gen27/ci/out
+          python gen27/ci/exactness.py --model gen27/ci/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf --out "gen27/ci/out/exactness-$RUNNER_OS.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: exactness-${{ matrix.os }}
+          path: gen27/ci/out/*.json
+          if-no-files-found: warn
+          retention-days: 90
+
+  # Never runs, so GitHub lists it as skipped instead of leaving arm64 out silently. kwide.rs imports std::arch::x86_64,
+  # which does not exist on arm64, so it cannot compile there. A NEON port would be needed first.
+  exactness-arm64:
+    name: exact rows (arm64, not supported - kwide.rs is AVX2 only)
+    if: false
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - run: exit 1
+
+  speed:
+    name: speed (${{ matrix.model }}, ${{ matrix.os }})
+    if: github.event_name == 'workflow_dispatch' || github.ref_name == 'gen27-preview'      # slow and noisy: not on main
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, ubuntu-24.04-arm, windows-11-arm, macos-15]
+        model: ${{ fromJSON(inputs.models || '["llama3.2-1b"]') }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      MODEL: ${{ matrix.model }}
+      ROUNDS: ${{ inputs.rounds || 3 }}
+      MINUTES: ${{ matrix.model == 'llama3.2-3b' && 110 || 50 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Model cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: gen27/ci/models
+          key: gguf-${{ matrix.model }}-v1
+          enableCrossOsArchive: true
+      - run: python gen27/ci/fetch.py --llama --model "$MODEL"
+      - name: Answer one question through the tool
+        env:
+          LLAMA_ARG_DEVICE: none
+          BOLIDE_CACHE: gen27/ci/out/smoke
+        run: |
+          mkdir -p gen27/ci/out/smoke
+          python gen27/ci/smoke.py --row "$MODEL"
+      - name: Stock against BOLIDE, interleaved
+        run: python gen27/ci/speed.py --row "$MODEL" --rounds "$ROUNDS" --minutes "$MINUTES" --out gen27/ci/out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: speed-${{ matrix.model }}-${{ matrix.os }}
+          path: gen27/ci/out/**
+          if-no-files-found: warn
+          retention-days: 90
