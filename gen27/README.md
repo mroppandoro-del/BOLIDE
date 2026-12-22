@@ -34,4 +34,17 @@ The macOS unit tests did not run the first time, because GitHub had no machine f
 commit 42848d8). The tool kept the stock settings on all four machines that ran: Linux x64 on an EPYC 9V74 (15.5 tokens/s), Windows x64 on a Xeon
 8573C (9.5), Linux arm64 (21.2) and Windows arm64 (19.8). GitHub had no Mac free for this one.
 
+A rerun that lists what was tried ([run 51095469783](https://github.com/mroppandoro-del/BOLIDE/actions/runs/51095469783), commit 1b49252, this time with
+macOS) shows that the draft model ran and did not pay. Best of its four settings against stock, in quick single runs while tuning:
+
+| Machine | Best draft setting | Other settings |
+|---|---:|---|
+| Linux x64, Xeon 8573C | 0.99x | all 1.00x |
+| Windows x64, Xeon 8573C | 1.06x, not confirmed in the tool's final comparison | 0.86x to 0.95x |
+| Linux arm64, Neoverse-N2 | 0.78x | 0.78x to 0.99x |
+| Windows arm64, Cobalt 100 | 0.85x | 0.73x to 0.99x |
+| macOS arm64, M1, CPU only | 0.76x | 0.84x to 1.01x |
+
+These are noisy single runs: settings that change nothing without a GPU still came out between 0.84x and 1.01x.
+
 So far the tool has shown no speedup without a GPU.
